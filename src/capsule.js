@@ -1,0 +1,778 @@
+// Renderer-side injected capsule UI (self-contained, idempotent, zero external deps).
+// Expects (version, cssText, metricsFactory) passed by daemon.mjs.
+
+((version, cssText, createMetricsFn) => {
+  const prev = window.__qcQuotaCapsule;
+  if (prev && prev.version === version) {
+    prev.refresh?.();
+    return { status: 'already-mounted', version };
+  }
+  prev?.dispose?.();
+
+  const metrics = createMetricsFn();
+  const lifecycle = new AbortController();
+  const { signal } = lifecycle;
+
+  const FOOTER_SELECTOR = '[data-agent-composer-root].agy-composer-footer';
+  const PICKER_SELECTOR = '[data-testid="model-selector-trigger"]';
+  const SIDE_PANEL_SELECTOR = '[data-side-panel-focus-scope="true"]';
+  const VIEW_SELECTOR = '[data-testid="conversation-view"][data-cascade-id]';
+  const CONTROL_SELECTOR = 'button, a[href], input, [role="button"], [role="combobox"]';
+  const USER_MSG_SELECTOR = '[data-testid="user-message"]';
+  const TOOLBAR_SELECTOR = '[data-testid="cascade-system-message-toolbar"]';
+
+  const DB_SVG =
+    '<svg data-qc-db-icon viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<ellipse cx="8" cy="3.5" rx="5" ry="1.9"></ellipse>' +
+    '<path d="M3 3.5v4.5c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9V3.5"></path>' +
+    '<path d="M3 8v4.5c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9V8"></path>' +
+    '</svg>';
+
+  const styleEl = document.createElement('style');
+  styleEl.setAttribute('data-qc-capsule-style', version);
+  styleEl.textContent = cssText;
+  document.head.append(styleEl);
+
+  // Build dual-capsule floating bar
+  const bar = document.createElement('div');
+  bar.hidden = true;
+  bar.setAttribute('data-qc-capsule-bar', '');
+
+  const quotaPill = document.createElement('button');
+  quotaPill.type = 'button';
+  quotaPill.setAttribute('data-qc-pill', 'quota');
+  quotaPill.setAttribute('aria-haspopup', 'dialog');
+  quotaPill.setAttribute('aria-expanded', 'false');
+
+  const tokenPill = document.createElement('button');
+  tokenPill.type = 'button';
+  tokenPill.setAttribute('data-qc-pill', 'tokens');
+  tokenPill.setAttribute('aria-haspopup', 'dialog');
+  tokenPill.setAttribute('aria-expanded', 'false');
+
+  bar.append(quotaPill, tokenPill);
+
+  // Build shared popover
+  const popover = document.createElement('div');
+  popover.hidden = true;
+  popover.setAttribute('data-qc-capsule-popover', '');
+  popover.setAttribute('role', 'dialog');
+  const popHeader = document.createElement('div');
+  popHeader.setAttribute('data-qc-popover-header', '');
+  const popTitle = document.createElement('span');
+  popTitle.setAttribute('data-qc-popover-title', '');
+  const popRight = document.createElement('span');
+  popRight.style.display = 'inline-flex';
+  popRight.style.alignItems = 'center';
+  popRight.style.gap = '8px';
+  const popTotal = document.createElement('span');
+  popTotal.setAttribute('data-qc-popover-total', '');
+  const popClose = document.createElement('button');
+  popClose.type = 'button';
+  popClose.setAttribute('data-qc-popover-close', '');
+  popClose.textContent = '关闭';
+  popRight.append(popTotal, popClose);
+  popHeader.append(popTitle, popRight);
+  const popDl = document.createElement('dl');
+  popDl.setAttribute('data-qc-popover-dl', '');
+  popover.append(popHeader, popDl);
+
+  document.body.append(bar, popover);
+
+  // State
+  let csrfToken = null;
+  let quotaState = { summary: null, status: null, lastAt: 0, nextAt: 0, busy: false };
+  let active = null; // { id, model, rows, rowsByKey, offset, steps, numSteps, numGm, nextAt, busy, stats, turns }
+  let observedFooter = null;
+  let lastQuotaSig = '';
+  let lastTokenSig = '';
+  let showTokenInQuotaPopover = false;
+  let renderQueued = false;
+
+  // Popover interaction state
+  // activePop: { kind: 'quota' | 'tokens' | 'turn', anchor: Element, turnIndex?: number, pinned: boolean }
+  let activePop = null;
+  let openTimer = 0;
+  let closeTimer = 0;
+
+  function isVisible(el) {
+    return Boolean(
+      el &&
+      el.isConnected &&
+      el.getClientRects().length > 0 &&
+      !el.closest('[inert], [aria-hidden="true"]') &&
+      getComputedStyle(el).visibility === 'visible',
+    );
+  }
+
+  function isOwnNode(node) {
+    if (!node) return false;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    return Boolean(
+      el && (
+        el.closest?.('[data-qc-capsule-bar], [data-qc-capsule-popover], [data-qc-turn-badge], [data-qc-capsule-style]')
+      ),
+    );
+  }
+
+  function readCsrfToken() {
+    try {
+      return window.__APP_CONFIG__?.csrfToken || localStorage.getItem('agy_session_csrf_token') || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function lsRequest(method, body, token) {
+    const resp = await fetch('/exa.language_server_pb.LanguageServerService/' + method, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-codeium-csrf-token': token,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+    });
+    if (!resp.ok) throw new Error(`RPC ${method} HTTP ${resp.status}`);
+    return resp.json();
+  }
+
+  function findChatScope() {
+    const footers = [...document.querySelectorAll(FOOTER_SELECTOR)].filter(f =>
+      !f.closest(SIDE_PANEL_SELECTOR) && isVisible(f) && isVisible(f.querySelector(PICKER_SELECTOR)),
+    );
+    if (footers.length !== 1) return null;
+    const footer = footers[0];
+    const picker = footer.querySelector(PICKER_SELECTOR);
+    const model =
+      picker?.getAttribute('data-model-label')?.trim() ||
+      picker?.innerText?.replace(/\s+/g, ' ').trim() ||
+      picker?.textContent?.replace(/\s+/g, ' ').trim() ||
+      '';
+    for (let pane = footer.parentElement; pane && pane !== document.body; pane = pane.parentElement) {
+      const views = [...pane.querySelectorAll(VIEW_SELECTOR)].filter(v => !v.closest(SIDE_PANEL_SELECTOR) && isVisible(v));
+      if (!views.length) continue;
+      const view = views.length === 1 ? views[0] : null;
+      const id = view?.getAttribute('data-cascade-id') || null;
+      return { footer, view, model, id: id === 'conversation' ? null : id };
+    }
+    return { footer, view: null, model, id: null };
+  }
+
+  function createSession(id, model) {
+    return {
+      id,
+      model,
+      rawRows: [],
+      offset: 0,
+      steps: [],
+      numTotalSteps: -1,
+      numTotalGm: -1,
+      nextAt: 0,
+      busy: false,
+      stats: {
+        context: null,
+        total: 0,
+        input: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        thinking: 0,
+        cacheHit: null,
+        avgTtftSec: null,
+        tps: null,
+        calls: 0,
+        modelName: '',
+      },
+      turns: [],
+    };
+  }
+
+  function syncScope(scope, token) {
+    if (token !== csrfToken) {
+      csrfToken = token;
+      quotaState = { summary: null, status: null, lastAt: 0, nextAt: 0, busy: false };
+      active = null;
+    }
+    const nextId = scope?.id || null;
+    const nextModel = scope?.model || '';
+    if (!nextId) {
+      active = null;
+      return;
+    }
+    if (!active || active.id !== nextId) {
+      closePopover(false);
+      active = createSession(nextId, nextModel);
+      return;
+    }
+    if (active.model !== nextModel) {
+      active.model = nextModel;
+      active.stats = metrics.computeSessionStats(active.rawRows, quotaState.status, active.model);
+    }
+  }
+
+  function refreshQuota(token) {
+    if (!token || quotaState.busy || Date.now() < quotaState.nextAt) return;
+    quotaState.busy = true;
+    quotaState.nextAt = Date.now() + 30_000;
+    void Promise.allSettled([
+      lsRequest('RetrieveUserQuotaSummary', {}, token),
+      lsRequest('GetUserStatus', {}, token),
+    ]).then(([summaryRes, statusRes]) => {
+      if (token !== csrfToken || signal.aborted) return;
+      if (summaryRes.status === 'fulfilled') quotaState.summary = summaryRes.value;
+      if (statusRes.status === 'fulfilled') quotaState.status = statusRes.value;
+      if (summaryRes.status === 'fulfilled' || statusRes.status === 'fulfilled') {
+        quotaState.lastAt = Date.now();
+        if (active) {
+          active.stats = metrics.computeSessionStats(active.rawRows, quotaState.status, active.model);
+        }
+      }
+      if (!quotaState.summary) quotaState.nextAt = Date.now() + 5_000;
+      scheduleRender();
+    }).finally(() => {
+      quotaState.busy = false;
+    });
+  }
+
+  async function refreshSession(session, token) {
+    if (!session || !token || session.busy || Date.now() < session.nextAt) return;
+    session.busy = true;
+    session.nextAt = Date.now() + 2_000;
+    try {
+      const trajRes = await lsRequest('GetCascadeTrajectory', {
+        cascadeId: session.id,
+        trajectoryVerbosity: 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+        disableRehydration: true,
+      }, token);
+      if (session !== active || token !== csrfToken || signal.aborted) return;
+
+      const numSteps = Number(trajRes.numTotalSteps ?? trajRes.trajectory?.steps?.length ?? 0);
+      const numGm = Number(trajRes.numTotalGeneratorMetadata ?? 0);
+      const steps = Array.isArray(trajRes.trajectory?.steps) ? trajRes.trajectory.steps : session.steps;
+      const stepsChanged = numSteps !== session.numTotalSteps || steps.length !== session.steps.length;
+      const gmChanged = numGm !== session.numTotalGm || session.rawRows.length === 0;
+
+      // Refresh metadata incrementally: always re-fetch the tail window (last 2 rows)
+      // in case the latest streaming row just finished and filled in streamingDuration/usage.
+      if (gmChanged || stepsChanged) {
+        const fetchOffset = Math.max(0, Math.min(session.offset, Math.max(0, session.rawRows.length - 2)));
+        const gmRes = await lsRequest('GetCascadeTrajectoryGeneratorMetadata', {
+          cascadeId: session.id,
+          generatorMetadataOffset: fetchOffset,
+          includeMessages: false,
+        }, token);
+        if (session !== active || token !== csrfToken || signal.aborted) return;
+
+        const batch = Array.isArray(gmRes.generatorMetadata) ? gmRes.generatorMetadata : [];
+        if (fetchOffset === 0) {
+          session.rawRows = batch;
+        } else if (batch.length) {
+          session.rawRows = session.rawRows.slice(0, fetchOffset).concat(batch);
+        } else if (fetchOffset > numGm) {
+          session.rawRows = [];
+          session.offset = 0;
+        }
+        session.offset = session.rawRows.length;
+        session.steps = steps;
+        session.numTotalSteps = numSteps;
+        session.numTotalGm = numGm;
+        session.stats = metrics.computeSessionStats(session.rawRows, quotaState.status, session.model);
+        session.turns = metrics.computeTurnUsages(session.steps, session.rawRows);
+        scheduleRender();
+      }
+    } catch {
+      // Transient RPC / auth rotation; keep last known values and retry on next tick.
+    } finally {
+      session.busy = false;
+    }
+  }
+
+  function makeSpan(attr, value, extra = {}) {
+    const el = document.createElement('span');
+    el.setAttribute(attr, '');
+    if (extra.tone) el.setAttribute('data-qc-tone', extra.tone);
+    if (extra.key) el.setAttribute(attr, extra.key);
+    el.textContent = value;
+    return el;
+  }
+
+  function buildQuotaPill(windows, stats) {
+    const frag = [];
+    const dot = document.createElement('span');
+    dot.setAttribute('data-qc-dot', '');
+    frag.push(dot);
+
+    if (windows.length) {
+      for (const w of windows) {
+        const labelText = w.period === '5h' ? '5h' : w.period === 'weekly' ? '周' : '额';
+        const wrap = document.createElement('span');
+        wrap.setAttribute('data-qc-metric', w.period);
+        wrap.append(
+          makeSpan('data-qc-metric-label', labelText),
+          makeSpan('data-qc-metric-val', `${w.percent}%`, { tone: metrics.quotaTone(w.percent) }),
+        );
+        frag.push(wrap);
+      }
+    } else {
+      const wrap = document.createElement('span');
+      wrap.setAttribute('data-qc-metric', 'quota');
+      wrap.append(
+        makeSpan('data-qc-metric-label', '额度'),
+        makeSpan('data-qc-metric-val', '—'),
+      );
+      frag.push(wrap);
+    }
+
+    const sep = document.createElement('span');
+    sep.setAttribute('data-qc-sep', '');
+    sep.setAttribute('data-qc-opt', 'sep');
+    frag.push(sep);
+
+    const ring = document.createElement('span');
+    ring.setAttribute('data-qc-ring', '');
+    ring.setAttribute('data-qc-opt', 'ring');
+    const ctxPct = stats.context?.max > 0
+      ? Math.min(100, Math.max(0, (stats.context.used / stats.context.max) * 100))
+      : 0;
+    ring.style.setProperty('--qc-pct', String(ctxPct));
+    ring.title = stats.context
+      ? `上下文 ≈ ${metrics.formatTokensFull(stats.context.used)} / ${metrics.formatTokensFull(stats.context.max)}`
+      : '上下文暂无数据';
+    frag.push(ring);
+
+    const tps = document.createElement('span');
+    tps.setAttribute('data-qc-tps', '');
+    tps.setAttribute('data-qc-opt', 'tps');
+    tps.textContent = metrics.formatTps(stats.tps);
+    frag.push(tps);
+
+    quotaPill.replaceChildren(...frag);
+  }
+
+  function buildTokenPill(stats) {
+    const iconWrap = document.createElement('span');
+    iconWrap.style.display = 'inline-flex';
+    iconWrap.innerHTML = DB_SVG;
+    const totalSpan = makeSpan('data-qc-token-text', `${metrics.formatTokensCompact(stats.total)} tok`);
+    const hitWrap = document.createElement('span');
+    hitWrap.setAttribute('data-qc-token-hit', '');
+    hitWrap.setAttribute('data-qc-opt', 'hit');
+    hitWrap.textContent = `· 缓存命中 ${metrics.formatCacheHit(stats.cacheHit)}`;
+    tokenPill.replaceChildren(iconWrap.firstChild, totalSpan, hitWrap);
+  }
+
+  function positionBar(footer) {
+    const [left, right] = footer.children;
+    if (!left || !right) return false;
+    const bounds = footer.getBoundingClientRect();
+    const occupied = [...left.querySelectorAll(CONTROL_SELECTOR)].filter(isVisible);
+    const lo = Math.max(bounds.left, ...occupied.map(n => n.getBoundingClientRect().right)) + 8;
+    const hi = right.getBoundingClientRect().left - 8;
+    const available = hi - lo;
+    if (available <= 60) return false;
+
+    const hitEl = tokenPill.querySelector('[data-qc-opt="hit"]');
+    const tpsEl = quotaPill.querySelector('[data-qc-opt="tps"]');
+    const ringEl = quotaPill.querySelector('[data-qc-opt="ring"]');
+    const sepEl = quotaPill.querySelector('[data-qc-opt="sep"]');
+    const hitPct = metrics.formatCacheHit(active?.stats?.cacheHit);
+
+    // Reset all optional parts visible before measuring
+    tokenPill.hidden = false;
+    if (hitEl) {
+      hitEl.hidden = false;
+      hitEl.textContent = `· 缓存命中 ${hitPct}`;
+    }
+    if (tpsEl) tpsEl.hidden = false;
+    if (ringEl) ringEl.hidden = false;
+    if (sepEl) sepEl.hidden = false;
+    showTokenInQuotaPopover = false;
+
+    const steps = [
+      () => { if (hitEl) hitEl.textContent = `· 命中 ${hitPct}`; },
+      () => { if (hitEl) hitEl.hidden = true; },
+      () => { tokenPill.hidden = true; showTokenInQuotaPopover = true; },
+      () => { if (tpsEl) tpsEl.hidden = true; },
+      () => { if (ringEl) ringEl.hidden = true; if (sepEl) sepEl.hidden = true; },
+    ];
+
+    let fits = bar.getBoundingClientRect().width <= available;
+    for (const shrink of steps) {
+      if (fits) break;
+      shrink();
+      fits = bar.getBoundingClientRect().width <= available;
+    }
+    if (!fits) return false;
+
+    const width = bar.getBoundingClientRect().width;
+    const center = Math.max(lo + width / 2, Math.min((bounds.left + bounds.right) / 2, hi - width / 2));
+    bar.style.left = `${center}px`;
+    bar.style.top = `${bounds.top + bounds.height / 2}px`;
+    return true;
+  }
+
+  function renderTurnBadges(scope) {
+    const view = scope?.view;
+    if (!view || !active) {
+      document.querySelectorAll('[data-qc-turn-badge]').forEach(el => el.remove());
+      return;
+    }
+    const turns = active.turns || [];
+    const nodes = [...view.querySelectorAll(`${USER_MSG_SELECTOR}, ${TOOLBAR_SELECTOR}`)];
+    let currentTurn = -1;
+    const turnToolbars = new Map();
+    for (const node of nodes) {
+      if (node.matches(USER_MSG_SELECTOR)) {
+        currentTurn += 1;
+      } else if (node.matches(TOOLBAR_SELECTOR) && currentTurn >= 0) {
+        // If multiple toolbars exist inside a single user turn, attach badge to the last one.
+        turnToolbars.set(currentTurn, node);
+      }
+    }
+
+    const validTargets = new Set(turnToolbars.values());
+    for (const existing of view.querySelectorAll('[data-qc-turn-badge]')) {
+      const owner = existing.closest(TOOLBAR_SELECTOR);
+      if (!owner || !validTargets.has(owner)) existing.remove();
+    }
+
+    for (const [turnIndex, toolbar] of turnToolbars.entries()) {
+      const turn = turns[turnIndex];
+      const existing = toolbar.querySelector('[data-qc-turn-badge]');
+      if (!turn || turn.total <= 0) {
+        existing?.remove();
+        continue;
+      }
+      const actionRow = toolbar.firstElementChild;
+      if (!actionRow) continue;
+
+      const label = `用量 ${metrics.formatTokensCompact(turn.total)} tok`;
+      const badge = existing || document.createElement('button');
+      if (!existing) {
+        badge.type = 'button';
+        badge.setAttribute('data-qc-turn-badge', '');
+        badge.setAttribute('aria-haspopup', 'dialog');
+        badge.setAttribute('aria-expanded', 'false');
+        badge.innerHTML = DB_SVG + '<span data-qc-turn-label></span>';
+        bindTriggerEvents(badge, () => ({ kind: 'turn', anchor: badge, turnIndex }));
+        actionRow.append(badge);
+      }
+      badge.setAttribute('data-qc-turn-index', String(turnIndex));
+      const labelSpan = badge.querySelector('[data-qc-turn-label]');
+      if (labelSpan && labelSpan.textContent !== label) labelSpan.textContent = label;
+    }
+  }
+
+  function appendRows(pairs) {
+    const els = [];
+    for (const entry of pairs) {
+      if (entry === 'divider') {
+        const div = document.createElement('div');
+        div.setAttribute('data-qc-popover-divider', '');
+        els.push(div);
+        continue;
+      }
+      const [k, v] = entry;
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = v;
+      els.push(dt, dd);
+    }
+    popDl.replaceChildren(...els);
+  }
+
+  function renderPopoverContent(windows, stats) {
+    if (!activePop) return;
+    if (!activePop.anchor?.isConnected || !isVisible(activePop.anchor)) {
+      closePopover(false);
+      return;
+    }
+
+    if (activePop.kind === 'quota') {
+      popTitle.textContent = '额度与用量';
+      popTotal.hidden = true;
+      popClose.hidden = !activePop.pinned;
+      const rows = windows.length
+        ? windows.map(w => {
+            const label = w.period === '5h' ? '5h' : w.period === 'weekly' ? '周' : '额度';
+            const reset = metrics.formatResetRelative(w.reset);
+            return [label, reset ? `${w.percent}% · ${reset}` : `${w.percent}%`];
+          })
+        : [['额度', '暂无数据']];
+      rows.push(
+        ['上下文', stats.context ? `≈ ${metrics.formatTokensFull(stats.context.used)} / ${metrics.formatTokensFull(stats.context.max)}` : '暂无数据'],
+        ['首 token 平均 (TTFT)', metrics.formatSeconds(stats.avgTtftSec)],
+        ['输出速度 (TPS)', metrics.formatTps(stats.tps)],
+      );
+      if (showTokenInQuotaPopover) {
+        rows.push(
+          'divider',
+          ['Token 总用量', `${metrics.formatTokensFull(stats.total)} tok`],
+          ['缓存命中', metrics.formatCacheHit(stats.cacheHit)],
+          ['未缓存输入', `${metrics.formatTokensFull(stats.input)} tok`],
+          ['缓存读取', `${metrics.formatTokensFull(stats.cacheRead)} tok`],
+        );
+        if (stats.cacheWrite > 0) rows.push(['缓存写入', `${metrics.formatTokensFull(stats.cacheWrite)} tok`]);
+        rows.push(['输出', `${metrics.formatTokensFull(stats.output)} tok`]);
+      }
+      appendRows(rows);
+    } else if (activePop.kind === 'tokens') {
+      popTitle.innerHTML = DB_SVG + '<span>Token 用量</span>';
+      popTotal.hidden = false;
+      popTotal.textContent = `${metrics.formatTokensFull(stats.total)} tok`;
+      popClose.hidden = true;
+      const rows = [
+        ['缓存命中', metrics.formatCacheHit(stats.cacheHit)],
+        ['未缓存输入', `${metrics.formatTokensFull(stats.input)} tok`],
+        ['缓存读取', `${metrics.formatTokensFull(stats.cacheRead)} tok`],
+      ];
+      if (stats.cacheWrite > 0) rows.push(['缓存写入', `${metrics.formatTokensFull(stats.cacheWrite)} tok`]);
+      rows.push(['输出', `${metrics.formatTokensFull(stats.output)} tok`]);
+      appendRows(rows);
+    } else if (activePop.kind === 'turn') {
+      const turn = active?.turns?.[activePop.turnIndex];
+      if (!turn) {
+        closePopover(false);
+        return;
+      }
+      popTitle.innerHTML = DB_SVG + '<span>本轮用量</span>';
+      popTotal.hidden = false;
+      popTotal.textContent = `${metrics.formatTokensFull(turn.total)} tok`;
+      popClose.hidden = true;
+      const rows = [];
+      if (turn.modelName) rows.push(['模型', turn.modelName]);
+      rows.push(
+        ['缓存命中', metrics.formatCacheHit(turn.cacheHit)],
+        ['未缓存输入', `${metrics.formatTokensFull(turn.input)} tok`],
+        ['缓存读取', `${metrics.formatTokensFull(turn.cacheRead)} tok`],
+      );
+      if (turn.cacheWrite > 0) rows.push(['缓存写入', `${metrics.formatTokensFull(turn.cacheWrite)} tok`]);
+      rows.push(['输出', `${metrics.formatTokensFull(turn.output)} tok`]);
+      appendRows(rows);
+    }
+
+    popover.hidden = false;
+    const rect = activePop.anchor.getBoundingClientRect();
+    const popRect = popover.getBoundingClientRect();
+    const left = Math.max(12, Math.min((rect.left + rect.right - popRect.width) / 2, window.innerWidth - popRect.width - 12));
+    popover.style.left = `${left}px`;
+    // Prefer opening above anchor; fall back below if close to top edge.
+    const spaceAbove = rect.top - 16;
+    if (spaceAbove >= Math.min(popRect.height, 140) || rect.bottom + popRect.height > window.innerHeight) {
+      popover.style.bottom = `${window.innerHeight - rect.top + 8}px`;
+      popover.style.top = 'auto';
+      popover.style.maxHeight = `${Math.max(80, spaceAbove)}px`;
+    } else {
+      popover.style.top = `${rect.bottom + 8}px`;
+      popover.style.bottom = 'auto';
+      popover.style.maxHeight = `${Math.max(80, window.innerHeight - rect.bottom - 16)}px`;
+    }
+  }
+
+  function clearPopTimers() {
+    if (openTimer) { clearTimeout(openTimer); openTimer = 0; }
+    if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
+  }
+
+  function openPopover(spec, pinned) {
+    clearPopTimers();
+    if (activePop && activePop.anchor !== spec.anchor) {
+      activePop.anchor.setAttribute('aria-expanded', 'false');
+    }
+    activePop = { ...spec, pinned };
+    activePop.anchor.setAttribute('aria-expanded', 'true');
+    scheduleRender();
+  }
+
+  function closePopover(restoreFocus) {
+    clearPopTimers();
+    if (!activePop) return;
+    const prevAnchor = activePop.anchor;
+    prevAnchor.setAttribute('aria-expanded', 'false');
+    activePop = null;
+    popover.hidden = true;
+    if (restoreFocus && prevAnchor.isConnected) {
+      prevAnchor.focus({ preventScroll: true });
+    }
+  }
+
+  function bindTriggerEvents(el, getSpec) {
+    el.addEventListener('pointerenter', () => {
+      if (activePop?.pinned) return;
+      clearPopTimers();
+      openTimer = window.setTimeout(() => {
+        openTimer = 0;
+        openPopover(getSpec(), false);
+      }, 120);
+    }, { signal });
+
+    el.addEventListener('pointerleave', () => {
+      if (activePop?.pinned) return;
+      if (openTimer) { clearTimeout(openTimer); openTimer = 0; }
+      closeTimer = window.setTimeout(() => {
+        closeTimer = 0;
+        if (activePop && !activePop.pinned) closePopover(false);
+      }, 180);
+    }, { signal });
+
+    el.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const spec = getSpec();
+      if (activePop?.anchor === el && activePop.pinned) {
+        closePopover(true);
+      } else {
+        openPopover(spec, true);
+      }
+    }, { signal });
+  }
+
+  bindTriggerEvents(quotaPill, () => ({ kind: 'quota', anchor: quotaPill }));
+  bindTriggerEvents(tokenPill, () => ({ kind: 'tokens', anchor: tokenPill }));
+
+  popover.addEventListener('pointerenter', () => {
+    if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
+  }, { signal });
+  popover.addEventListener('pointerleave', () => {
+    if (activePop && !activePop.pinned) {
+      closeTimer = window.setTimeout(() => {
+        closeTimer = 0;
+        if (activePop && !activePop.pinned) closePopover(false);
+      }, 180);
+    }
+  }, { signal });
+  popClose.addEventListener('click', ev => {
+    ev.stopPropagation();
+    closePopover(true);
+  }, { signal });
+
+  document.addEventListener('pointerdown', ev => {
+    if (!activePop) return;
+    const t = ev.target;
+    if (popover.contains(t) || activePop.anchor.contains(t)) return;
+    closePopover(false);
+  }, { signal, capture: true });
+
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && activePop) closePopover(true);
+  }, { signal });
+
+  const resizeObserver = new ResizeObserver(scheduleRender);
+
+  function render() {
+    if (signal.aborted) return;
+    const scope = findChatScope();
+    const token = readCsrfToken();
+    syncScope(scope, token);
+
+    if (observedFooter !== scope?.footer) {
+      resizeObserver.disconnect();
+      observedFooter = scope?.footer || null;
+      if (observedFooter) {
+        resizeObserver.observe(observedFooter);
+        for (const child of observedFooter.children) resizeObserver.observe(child);
+      }
+    }
+
+    if (!scope) {
+      bar.hidden = true;
+      closePopover(false);
+      return;
+    }
+
+    const windows = metrics.quotaWindows(quotaState.summary, quotaState.status, scope.model).slice(0, 2);
+    const stats = active?.stats ?? {
+      context: null,
+      total: 0,
+      input: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 0,
+      cacheHit: null,
+      avgTtftSec: null,
+      tps: null,
+    };
+
+    const qSig = JSON.stringify({ w: windows, c: stats.context, t: stats.tps });
+    if (qSig !== lastQuotaSig) {
+      buildQuotaPill(windows, stats);
+      lastQuotaSig = qSig;
+    }
+
+    const tSig = JSON.stringify({ tot: stats.total, hit: stats.cacheHit });
+    if (tSig !== lastTokenSig) {
+      buildTokenPill(stats);
+      lastTokenSig = tSig;
+    }
+
+    bar.hidden = false;
+    const placed = positionBar(scope.footer);
+    bar.hidden = !placed;
+
+    renderTurnBadges(scope);
+
+    if (activePop) {
+      renderPopoverContent(windows, stats);
+    }
+  }
+
+  function scheduleRender() {
+    if (renderQueued || signal.aborted) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      render();
+    });
+  }
+
+  const mutationObserver = new MutationObserver(records => {
+    if (records.every(rec => isOwnNode(rec.target))) return;
+    scheduleRender();
+  });
+  mutationObserver.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['data-cascade-id', 'data-model-label', 'hidden', 'class'],
+  });
+
+  window.addEventListener('resize', scheduleRender, { signal });
+  document.addEventListener('scroll', () => {
+    if (activePop) scheduleRender();
+  }, { signal, capture: true, passive: true });
+
+  function tick() {
+    if (signal.aborted) return;
+    const token = readCsrfToken();
+    const scope = findChatScope();
+    syncScope(scope, token);
+    if (token) {
+      refreshQuota(token);
+      if (active) void refreshSession(active, token);
+    }
+    scheduleRender();
+  }
+
+  const intervalId = window.setInterval(tick, 2000);
+
+  function dispose() {
+    lifecycle.abort();
+    clearPopTimers();
+    window.clearInterval(intervalId);
+    resizeObserver.disconnect();
+    mutationObserver.disconnect();
+    bar.remove();
+    popover.remove();
+    styleEl.remove();
+    document.querySelectorAll('[data-qc-turn-badge]').forEach(el => el.remove());
+    if (window.__qcQuotaCapsule?.version === version) {
+      delete window.__qcQuotaCapsule;
+    }
+  }
+
+  window.__qcQuotaCapsule = { version, refresh: tick, dispose };
+  tick();
+  return { status: 'mounted', version };
+})

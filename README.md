@@ -1,0 +1,41 @@
+# QC Quota Capsule
+
+自研 Antigravity 输入框底栏常驻「额度与 Token 用量胶囊」+ 每轮回复底部「本轮用量」徽章。零第三方依赖，不改 `Antigravity.app`，独立于 Cockpit Tools。
+
+## 功能
+
+1. **底栏左胶囊（额度与性能）**：常驻输入框底栏中间，展示 `5h` 剩余额度、`周` 剩余额度、上下文占用圆环、输出速度（TPS）。
+   - 悬停预览 / 点击固定弹窗：`5h`、`周`（含重置倒计时）、`上下文`、`首 token 平均 (TTFT)`、`输出速度 (TPS)`。
+2. **底栏右胶囊（Token 总用量）**：展示当前会话累计总 Token 与缓存命中率。
+   - 悬停预览 / 点击固定弹窗：`总用量`、`缓存命中`、`未缓存输入`、`缓存读取`（有写入时加 `缓存写入`）、`输出`。
+3. **每轮底部「本轮用量」徽章**：贴在每条回复底部的操作栏右侧（`用量 195K tok`），自动把后台任务唤醒归并回所属用户轮次。
+   - 悬停预览 / 点击固定弹窗：`本轮总用量`、`模型`、`缓存命中`、`未缓存输入`、`缓存读取`（有写入时加 `缓存写入`）、`输出`。
+4. **窄窗口自适应**：空间不足时依次收起缓存命中率 → 右胶囊（明细并入左胶囊弹窗）→ TPS → 上下文圆环，不遮挡原生按钮。
+
+## 口径说明
+
+- `总用量 = 未缓存输入 + 缓存读取 + 缓存写入 + 输出`
+- `缓存命中 = 缓存读取 / (未缓存输入 + 缓存读取 + 缓存写入)`
+- `首 token 平均 (TTFT)` = 已完成请求的 `timeToFirstToken` 算术平均
+- `输出速度 (TPS)` = 已完成请求 `sum(outputTokens) / sum(streamingDuration)`（过滤 `< 0.05s`）
+- 按 `responseId` / `messageId` 去重，有 `retryInfos` 时取最后一次重试的真实用量。
+
+## 使用
+
+```bash
+# 运行单元测试
+npm test
+
+# 安装开机自启后台守护进程（launchd）
+/bin/bash install.sh
+
+# 查看状态 / 仅注入一次 / 移除注入
+npm run status
+npm run once
+npm run remove
+
+# 卸载守护进程并清理页面注入
+/bin/bash uninstall.sh
+```
+
+> 说明：工具通过监听 `~/Library/Application Support/Antigravity/DevToolsActivePort` 自动挂载。如果完全退出 Cockpit 后冷启动 Antigravity 未出现胶囊，只需在启动 Antigravity 时加上 `--remote-debugging-port=0` 参数（例如 `open -a Antigravity --args --remote-debugging-port=0`）。
