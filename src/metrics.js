@@ -1,4 +1,4 @@
-// Pure calculation and formatting helpers for QC Quota Capsule.
+// Pure calculation and formatting helpers for LiftBar（浮力条）.
 // Works both as an ES module (Node tests) and embedded as a browser factory.
 
 export function createMetrics() {

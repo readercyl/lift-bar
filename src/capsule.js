@@ -2,7 +2,8 @@
 // Expects (version, cssText, metricsFactory) passed by daemon.mjs.
 
 ((version, cssText, createMetricsFn) => {
-  const prev = window.__qcQuotaCapsule;
+  window.__qcQuotaCapsule?.dispose?.();
+  const prev = window.__liftBar;
   if (prev && prev.version === version) {
     prev.refresh?.();
     return { status: 'already-mounted', version };
@@ -22,38 +23,38 @@
   const TOOLBAR_SELECTOR = '[data-testid="cascade-system-message-toolbar"]';
 
   const DB_SVG =
-    '<svg data-qc-db-icon viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<svg data-liftbar-db-icon viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<ellipse cx="8" cy="3.5" rx="5" ry="1.9"></ellipse>' +
     '<path d="M3 3.5v4.5c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9V3.5"></path>' +
     '<path d="M3 8v4.5c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9V8"></path>' +
     '</svg>';
 
   const GAUGE_SVG =
-    '<svg data-qc-mini-icon viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<svg data-liftbar-mini-icon viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M3.05 11.5a6 6 0 1 1 9.9 0"></path>' +
     '<path d="M8 8.5l2.8-2.8"></path>' +
     '<circle cx="8" cy="9" r="0.8" fill="currentColor"></circle>' +
     '</svg>';
 
   const styleEl = document.createElement('style');
-  styleEl.setAttribute('data-qc-capsule-style', version);
+  styleEl.setAttribute('data-liftbar-capsule-style', version);
   styleEl.textContent = cssText;
   document.head.append(styleEl);
 
   // Build dual-capsule floating bar
   const bar = document.createElement('div');
   bar.hidden = true;
-  bar.setAttribute('data-qc-capsule-bar', '');
+  bar.setAttribute('data-liftbar-capsule-bar', '');
 
   const quotaPill = document.createElement('button');
   quotaPill.type = 'button';
-  quotaPill.setAttribute('data-qc-pill', 'quota');
+  quotaPill.setAttribute('data-liftbar-pill', 'quota');
   quotaPill.setAttribute('aria-haspopup', 'dialog');
   quotaPill.setAttribute('aria-expanded', 'false');
 
   const tokenPill = document.createElement('button');
   tokenPill.type = 'button';
-  tokenPill.setAttribute('data-qc-pill', 'tokens');
+  tokenPill.setAttribute('data-liftbar-pill', 'tokens');
   tokenPill.setAttribute('aria-haspopup', 'dialog');
   tokenPill.setAttribute('aria-expanded', 'false');
 
@@ -62,26 +63,26 @@
   // Build shared popover
   const popover = document.createElement('div');
   popover.hidden = true;
-  popover.setAttribute('data-qc-capsule-popover', '');
+  popover.setAttribute('data-liftbar-capsule-popover', '');
   popover.setAttribute('role', 'dialog');
   const popHeader = document.createElement('div');
-  popHeader.setAttribute('data-qc-popover-header', '');
+  popHeader.setAttribute('data-liftbar-popover-header', '');
   const popTitle = document.createElement('span');
-  popTitle.setAttribute('data-qc-popover-title', '');
+  popTitle.setAttribute('data-liftbar-popover-title', '');
   const popRight = document.createElement('span');
   popRight.style.display = 'inline-flex';
   popRight.style.alignItems = 'center';
   popRight.style.gap = '8px';
   const popTotal = document.createElement('span');
-  popTotal.setAttribute('data-qc-popover-total', '');
+  popTotal.setAttribute('data-liftbar-popover-total', '');
   const popClose = document.createElement('button');
   popClose.type = 'button';
-  popClose.setAttribute('data-qc-popover-close', '');
+  popClose.setAttribute('data-liftbar-popover-close', '');
   popClose.textContent = '关闭';
   popRight.append(popTotal, popClose);
   popHeader.append(popTitle, popRight);
   const popDl = document.createElement('dl');
-  popDl.setAttribute('data-qc-popover-dl', '');
+  popDl.setAttribute('data-liftbar-popover-dl', '');
   popover.append(popHeader, popDl);
 
   document.body.append(bar, popover);
@@ -119,7 +120,7 @@
     const el = node.nodeType === 1 ? node : node.parentElement;
     return Boolean(
       el && (
-        el.closest?.('[data-qc-capsule-bar], [data-qc-capsule-popover], [data-qc-turn-badge], [data-qc-capsule-style]')
+        el.closest?.('[data-liftbar-capsule-bar], [data-liftbar-capsule-popover], [data-liftbar-turn-badge], [data-liftbar-capsule-style]')
       ),
     );
   }
@@ -354,7 +355,7 @@
   function makeSpan(attr, value, extra = {}) {
     const el = document.createElement('span');
     el.setAttribute(attr, '');
-    if (extra.tone) el.setAttribute('data-qc-tone', extra.tone);
+    if (extra.tone) el.setAttribute('data-liftbar-tone', extra.tone);
     if (extra.key) el.setAttribute(attr, extra.key);
     el.textContent = value;
     return el;
@@ -363,53 +364,53 @@
   function buildQuotaPill(windows, stats) {
     const frag = [];
     const dot = document.createElement('span');
-    dot.setAttribute('data-qc-dot', '');
+    dot.setAttribute('data-liftbar-dot', '');
     frag.push(dot);
 
     if (windows.length) {
       for (const w of windows) {
         const labelText = w.period === '5h' ? '5h' : w.period === 'weekly' ? '周' : '额';
         const wrap = document.createElement('span');
-        wrap.setAttribute('data-qc-metric', w.period);
+        wrap.setAttribute('data-liftbar-metric', w.period);
         wrap.append(
-          makeSpan('data-qc-metric-label', labelText),
-          makeSpan('data-qc-metric-val', `${w.percent}%`, { tone: metrics.quotaTone(w.percent) }),
+          makeSpan('data-liftbar-metric-label', labelText),
+          makeSpan('data-liftbar-metric-val', `${w.percent}%`, { tone: metrics.quotaTone(w.percent) }),
         );
         frag.push(wrap);
       }
     } else {
       const wrap = document.createElement('span');
-      wrap.setAttribute('data-qc-metric', 'quota');
+      wrap.setAttribute('data-liftbar-metric', 'quota');
       wrap.append(
-        makeSpan('data-qc-metric-label', '额度'),
-        makeSpan('data-qc-metric-val', '—'),
+        makeSpan('data-liftbar-metric-label', '额度'),
+        makeSpan('data-liftbar-metric-val', '—'),
       );
       frag.push(wrap);
     }
 
     const hasSessionSlot = Boolean(active && (!active.loaded || stats.total > 0));
     const sep = document.createElement('span');
-    sep.setAttribute('data-qc-sep', '');
-    sep.setAttribute('data-qc-opt', 'sep');
+    sep.setAttribute('data-liftbar-sep', '');
+    sep.setAttribute('data-liftbar-opt', 'sep');
     sep.hidden = !hasSessionSlot;
     frag.push(sep);
 
     const ring = document.createElement('span');
-    ring.setAttribute('data-qc-ring', '');
-    ring.setAttribute('data-qc-opt', 'ring');
+    ring.setAttribute('data-liftbar-ring', '');
+    ring.setAttribute('data-liftbar-opt', 'ring');
     ring.hidden = !hasSessionSlot;
     const ctxPct = stats.context?.max > 0
       ? Math.min(100, Math.max(0, (stats.context.used / stats.context.max) * 100))
       : 0;
-    ring.style.setProperty('--qc-pct', String(ctxPct));
+    ring.style.setProperty('--lb-pct', String(ctxPct));
     ring.title = stats.context
       ? `上下文 ≈ ${metrics.formatTokensFull(stats.context.used)} / ${metrics.formatTokensFull(stats.context.max)}`
       : '上下文暂无数据';
     frag.push(ring);
 
     const tps = document.createElement('span');
-    tps.setAttribute('data-qc-tps', '');
-    tps.setAttribute('data-qc-opt', 'tps');
+    tps.setAttribute('data-liftbar-tps', '');
+    tps.setAttribute('data-liftbar-opt', 'tps');
     tps.hidden = !hasSessionSlot;
     tps.textContent = metrics.formatTps(stats.tps);
     frag.push(tps);
@@ -429,10 +430,10 @@
     iconWrap.innerHTML = DB_SVG;
     const totalText = stats.total > 0 ? `${metrics.formatTokensCompact(stats.total)} tok` : '— tok';
     const hitText = metrics.formatCacheHit(stats.cacheHit);
-    const totalSpan = makeSpan('data-qc-token-text', totalText);
+    const totalSpan = makeSpan('data-liftbar-token-text', totalText);
     const hitWrap = document.createElement('span');
-    hitWrap.setAttribute('data-qc-token-hit', '');
-    hitWrap.setAttribute('data-qc-opt', 'hit');
+    hitWrap.setAttribute('data-liftbar-token-hit', '');
+    hitWrap.setAttribute('data-liftbar-opt', 'hit');
     hitWrap.textContent = `· 命中 ${hitText}`;
     tokenPill.setAttribute('aria-label', `Token 总用量 ${totalText}，命中 ${hitText}`);
     tokenPill.replaceChildren(iconWrap.firstChild, totalSpan, hitWrap);
@@ -448,10 +449,10 @@
     const available = hi - lo;
     if (available <= 60) return false;
 
-    const hitEl = tokenPill.querySelector('[data-qc-opt="hit"]');
-    const tpsEl = quotaPill.querySelector('[data-qc-opt="tps"]');
-    const ringEl = quotaPill.querySelector('[data-qc-opt="ring"]');
-    const sepEl = quotaPill.querySelector('[data-qc-opt="sep"]');
+    const hitEl = tokenPill.querySelector('[data-liftbar-opt="hit"]');
+    const tpsEl = quotaPill.querySelector('[data-liftbar-opt="tps"]');
+    const ringEl = quotaPill.querySelector('[data-liftbar-opt="ring"]');
+    const sepEl = quotaPill.querySelector('[data-liftbar-opt="sep"]');
     const hasSessionSlot = Boolean(active && (!active.loaded || active.stats?.total > 0));
     const hitPct = metrics.formatCacheHit(active?.stats?.cacheHit);
 
@@ -493,7 +494,7 @@
   function renderTurnBadges(scope) {
     const view = scope?.view;
     if (!view || !active) {
-      document.querySelectorAll('[data-qc-turn-badge]').forEach(el => el.remove());
+      document.querySelectorAll('[data-liftbar-turn-badge]').forEach(el => el.remove());
       return;
     }
     const turns = active.turns || [];
@@ -510,14 +511,14 @@
     }
 
     const validTargets = new Set(turnToolbars.values());
-    for (const existing of view.querySelectorAll('[data-qc-turn-badge]')) {
+    for (const existing of view.querySelectorAll('[data-liftbar-turn-badge]')) {
       const owner = existing.closest(TOOLBAR_SELECTOR);
       if (!owner || !validTargets.has(owner)) existing.remove();
     }
 
     for (const [turnIndex, toolbar] of turnToolbars.entries()) {
       const turn = turns[turnIndex];
-      const existing = toolbar.querySelector('[data-qc-turn-badge]');
+      const existing = toolbar.querySelector('[data-liftbar-turn-badge]');
       if (!turn || turn.total <= 0) {
         existing?.remove();
         continue;
@@ -529,15 +530,15 @@
       const badge = existing || document.createElement('button');
       if (!existing) {
         badge.type = 'button';
-        badge.setAttribute('data-qc-turn-badge', '');
+        badge.setAttribute('data-liftbar-turn-badge', '');
         badge.setAttribute('aria-haspopup', 'dialog');
         badge.setAttribute('aria-expanded', 'false');
-        badge.innerHTML = DB_SVG + '<span data-qc-turn-label></span>';
+        badge.innerHTML = DB_SVG + '<span data-liftbar-turn-label></span>';
         bindTriggerEvents(badge, () => ({ kind: 'turn', anchor: badge, turnIndex }));
         actionRow.append(badge);
       }
-      badge.setAttribute('data-qc-turn-index', String(turnIndex));
-      const labelSpan = badge.querySelector('[data-qc-turn-label]');
+      badge.setAttribute('data-liftbar-turn-index', String(turnIndex));
+      const labelSpan = badge.querySelector('[data-liftbar-turn-label]');
       if (labelSpan && labelSpan.textContent !== label) labelSpan.textContent = label;
     }
   }
@@ -547,7 +548,7 @@
     for (const entry of pairs) {
       if (entry === 'divider') {
         const div = document.createElement('div');
-        div.setAttribute('data-qc-popover-divider', '');
+        div.setAttribute('data-liftbar-popover-divider', '');
         els.push(div);
         continue;
       }
@@ -558,9 +559,9 @@
       const [k, v] = entry;
       const dt = document.createElement('dt');
       if (k && typeof k === 'object' && k.swatch) {
-        dt.setAttribute('data-qc-legend-label', '');
+        dt.setAttribute('data-liftbar-legend-label', '');
         const sw = document.createElement('span');
-        sw.setAttribute('data-qc-swatch', k.swatch);
+        sw.setAttribute('data-liftbar-swatch', k.swatch);
         dt.append(sw, document.createTextNode(k.label));
       } else {
         dt.textContent = k;
@@ -581,21 +582,21 @@
     const pct = Math.min(100, Math.max(0, (ctx.used / ctx.max) * 100));
     const pctText = `${Math.round(pct)}%`;
     const head = document.createElement('div');
-    head.setAttribute('data-qc-popover-section-head', '');
+    head.setAttribute('data-liftbar-popover-section-head', '');
     const title = document.createElement('span');
-    title.setAttribute('data-qc-popover-section-title', '');
+    title.setAttribute('data-liftbar-popover-section-title', '');
     const pctStrong = document.createElement('strong');
     pctStrong.textContent = pctText;
     title.append(document.createTextNode('上下文已用 '), pctStrong);
     const meta = document.createElement('span');
-    meta.setAttribute('data-qc-popover-section-meta', '');
+    meta.setAttribute('data-liftbar-popover-section-meta', '');
     meta.textContent = `~${metrics.formatTokensCompact(ctx.used)} / ${metrics.formatTokensCompact(ctx.max)}`;
     head.append(title, meta);
     items.push(head);
 
     if (ctx.breakdown) {
       const barEl = document.createElement('div');
-      barEl.setAttribute('data-qc-ctx-bar', '');
+      barEl.setAttribute('data-liftbar-ctx-bar', '');
       const segments = [
         ['system', ctx.breakdown.system, '系统提示词'],
         ['tools', ctx.breakdown.tools, '工具定义'],
@@ -604,7 +605,7 @@
       for (const [key, val] of segments) {
         if (val <= 0) continue;
         const seg = document.createElement('span');
-        seg.setAttribute('data-qc-ctx-seg', key);
+        seg.setAttribute('data-liftbar-ctx-seg', key);
         seg.style.width = `${Math.max(0.5, (val / ctx.max) * 100)}%`;
         barEl.append(seg);
       }
@@ -644,9 +645,9 @@
         'divider',
       );
       const statHead = document.createElement('div');
-      statHead.setAttribute('data-qc-popover-section-head', '');
+      statHead.setAttribute('data-liftbar-popover-section-head', '');
       const sTitle = document.createElement('span');
-      sTitle.setAttribute('data-qc-popover-section-title', '');
+      sTitle.setAttribute('data-liftbar-popover-section-title', '');
       const sIconWrap = document.createElement('span');
       sIconWrap.style.display = 'inline-flex';
       sIconWrap.innerHTML = GAUGE_SVG;
@@ -654,7 +655,7 @@
       sLabel.textContent = '会话统计';
       sTitle.append(sIconWrap.firstChild, sLabel);
       const sMeta = document.createElement('span');
-      sMeta.setAttribute('data-qc-popover-section-meta', '');
+      sMeta.setAttribute('data-liftbar-popover-section-meta', '');
       sMeta.textContent = `${stats.userTurns || active?.turns?.length || 0} 轮 ${stats.calls || 0} 步`;
       statHead.append(sTitle, sMeta);
       rows.push(
@@ -783,7 +784,7 @@
     }, { signal });
 
     el.addEventListener('click', ev => {
-      if (bar.hasAttribute('data-qc-dimmed') && bar.contains(el)) return;
+      if (bar.hasAttribute('data-liftbar-dimmed') && bar.contains(el)) return;
       ev.stopPropagation();
       const spec = getSpec();
       if (activePop?.anchor === el && activePop.pinned) {
@@ -877,10 +878,10 @@
 
     bar.hidden = false;
     if (scope.dimmed) {
-      bar.setAttribute('data-qc-dimmed', '');
+      bar.setAttribute('data-liftbar-dimmed', '');
       closePopover(false);
     } else {
-      bar.removeAttribute('data-qc-dimmed');
+      bar.removeAttribute('data-liftbar-dimmed');
     }
     const placed = positionBar(scope.footer);
     bar.hidden = !placed;
@@ -940,14 +941,14 @@
     bar.remove();
     popover.remove();
     styleEl.remove();
-    document.querySelectorAll('[data-qc-turn-badge]').forEach(el => el.remove());
+    document.querySelectorAll('[data-liftbar-turn-badge]').forEach(el => el.remove());
     sessionCache.clear();
-    if (window.__qcQuotaCapsule?.version === version) {
-      delete window.__qcQuotaCapsule;
+    if (window.__liftBar?.version === version) {
+      delete window.__liftBar;
     }
   }
 
-  window.__qcQuotaCapsule = { version, refresh: tick, dispose };
+  window.__liftBar = { version, refresh: tick, dispose };
   tick();
   return { status: 'mounted', version };
 })

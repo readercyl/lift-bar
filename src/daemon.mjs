@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Zero-dependency CDP watcher daemon for QC Quota Capsule.
+// Zero-dependency CDP watcher daemon for LiftBar (浮力条).
 // Uses Node.js built-in fetch + WebSocket (Node >= 22).
 
 import { execFileSync } from 'node:child_process';
@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const LAUNCHD_LABEL = 'com.qingcheng.qc-quota-capsule';
+const LAUNCHD_LABEL = 'com.qingcheng.lift-bar';
 const PORT_FILE = process.env.AGY_DEVTOOLS_PORT_FILE ||
   path.join(os.homedir(), 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
 const POLL_MS = 2500;
@@ -44,7 +44,7 @@ function getBundle() {
       .update(metricsRaw)
       .digest('hex')
       .slice(0, 12);
-    const version = `qc-cap-${hash}`;
+    const version = `liftbar-${hash}`;
     const expression = `${capsuleSrc}(${JSON.stringify(version)}, ${JSON.stringify(css)}, ${metricsFactoryExpr})`;
     cachedBundle = { version, expression };
     cachedMtimeKey = mtimeKey;
@@ -174,7 +174,7 @@ async function runStatus() {
   const states = [];
   for (const t of targets) {
     try {
-      const v = await evalOnTarget(t.webSocketDebuggerUrl, 'window.__qcQuotaCapsule?.version || null');
+      const v = await evalOnTarget(t.webSocketDebuggerUrl, 'window.__liftBar?.version || null');
       states.push({ id: t.id, title: t.title, mountedVersion: v });
     } catch (err) {
       states.push({ id: t.id, title: t.title, error: err.message });
@@ -189,10 +189,10 @@ async function runRemove() {
   const targets = await listPageTargets(port);
   for (const t of targets) {
     try {
-      await evalOnTarget(t.webSocketDebuggerUrl, 'window.__qcQuotaCapsule?.dispose?.(); true');
-      console.log(`[qc-capsule] removed from ${t.id}`);
+      await evalOnTarget(t.webSocketDebuggerUrl, 'window.__liftBar?.dispose?.(); window.__qcQuotaCapsule?.dispose?.(); true');
+      console.log(`[lift-bar] removed from ${t.id}`);
     } catch (err) {
-      console.error(`[qc-capsule] remove failed on ${t.id}: ${err.message}`);
+      console.error(`[lift-bar] remove failed on ${t.id}: ${err.message}`);
     }
   }
 }
@@ -228,7 +228,7 @@ async function syncOnce() {
   let ok = false;
   for (const t of targets) {
     try {
-      const current = await evalOnTarget(t.webSocketDebuggerUrl, 'window.__qcQuotaCapsule?.version || null');
+      const current = await evalOnTarget(t.webSocketDebuggerUrl, 'window.__liftBar?.version || null');
       if (current === bundle.version) {
         if (targetVersions.get(t.id) !== `${bundle.version}:already-mounted`) {
           targetVersions.set(t.id, `${bundle.version}:already-mounted`);
@@ -269,7 +269,7 @@ if (MODE_STATUS) {
   process.on('unhandledRejection', err => {
     console.error(`[${new Date().toISOString()}] unhandledRejection: ${err?.message || err}`);
   });
-  console.log(`[${new Date().toISOString()}] qc-quota-capsule daemon started (${getBundle().version})`);
+  console.log(`[${new Date().toISOString()}] lift-bar daemon started (${getBundle().version})`);
   while (!stopping) {
     try {
       await syncOnce();

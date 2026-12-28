@@ -1,9 +1,9 @@
 {
-  "name": "qc-quota-capsule",
+  "name": "lift-bar",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Standalone Antigravity quota, context, TTFT/TPS, session token, and per-turn usage capsule daemon (zero dependencies).",
+  "description": "LiftBar（浮力条）— Antigravity 桌面版输入框底栏额度、上下文、TTFT/TPS、会话用量与每轮用量悬浮条（零依赖）。",
   "scripts": {
     "start": "node src/daemon.mjs",
     "once": "node src/daemon.mjs --once",

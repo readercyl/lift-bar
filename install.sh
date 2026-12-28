@@ -1,10 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
-LABEL="com.qingcheng.qc-quota-capsule"
+LABEL="com.qingcheng.lift-bar"
+LEGACY_LABEL="com.qingcheng.qc-quota-capsule"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
-LOG_FILE="$HOME/Library/Logs/qc-quota-capsule.log"
+LEGACY_PLIST="$HOME/Library/LaunchAgents/${LEGACY_LABEL}.plist"
+LOG_FILE="$HOME/Library/Logs/lift-bar.log"
 NODE_BIN="$(command -v node)"
 
 if [ -z "$NODE_BIN" ]; then
@@ -13,6 +15,10 @@ if [ -z "$NODE_BIN" ]; then
 fi
 
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+
+# Clean up legacy launchd service if still present
+launchctl bootout "gui/$(id -u)/${LEGACY_LABEL}" 2>/dev/null || true
+rm -f "$LEGACY_PLIST"
 
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

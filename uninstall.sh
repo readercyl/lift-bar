@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-LABEL="com.qingcheng.qc-quota-capsule"
+LABEL="com.qingcheng.lift-bar"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
 
