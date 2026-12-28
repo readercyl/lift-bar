@@ -215,6 +215,66 @@ export function createMetrics() {
     return explicit.length || inferred.length ? [] : individualQuotaWindows(status, selected);
   }
 
+  function parseIsoMs(value) {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function mergeIntervalsMs(intervals) {
+    if (!intervals.length) return 0;
+    const sorted = intervals
+      .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b >= a)
+      .sort((x, y) => x[0] - y[0]);
+    if (!sorted.length) return 0;
+    let total = 0;
+    let [curStart, curEnd] = sorted[0];
+    for (let i = 1; i < sorted.length; i += 1) {
+      const [s, e] = sorted[i];
+      if (s <= curEnd) {
+        if (e > curEnd) curEnd = e;
+      } else {
+        total += curEnd - curStart;
+        curStart = s;
+        curEnd = e;
+      }
+    }
+    total += curEnd - curStart;
+    return total;
+  }
+
+  function extractContextBreakdown(ctxWin) {
+    const groups = ctxWin?.tokenBreakdown?.groups;
+    if (!Array.isArray(groups) || !groups.length) return null;
+    let system = 0;
+    let tools = 0;
+    let messages = 0;
+    for (const g of groups) {
+      const tokens = nonNegativeInt(g?.numTokens);
+      if (tokens <= 0) continue;
+      const type = String(g?.type ?? '');
+      const source = String(g?.source ?? '');
+      if (type === 'TOKEN_TYPE_TOOLS' || type === 'TOKEN_TYPE_MCP_TOOLS') {
+        tools += tokens;
+      } else if (type === 'TOKEN_TYPE_CHAT_MESSAGES') {
+        messages += tokens;
+      } else if (
+        type === 'TOKEN_TYPE_SYSTEM_PROMPT' ||
+        type === 'TOKEN_TYPE_RULES' ||
+        type === 'TOKEN_TYPE_SKILLS' ||
+        type === 'TOKEN_TYPE_PLUGINS' ||
+        type === 'TOKEN_TYPE_SUBAGENTS' ||
+        source === 'TOKEN_SOURCE_SYSTEM'
+      ) {
+        system += tokens;
+      } else {
+        messages += tokens;
+      }
+    }
+    if (system + tools + messages <= 0) return null;
+    return { system, tools, messages };
+  }
+
   function extractCallRecord(row, fallbackIndex) {
     const model = row?.chatModel;
     if (!model) return null;
@@ -273,7 +333,7 @@ export function createMetrics() {
       streamSec,
       isCompleted,
       context: ctxUsed !== null && ctxMax !== null && ctxMax > 0
-        ? { used: ctxUsed, max: ctxMax }
+        ? { used: ctxUsed, max: ctxMax, breakdown: extractContextBreakdown(ctxWin) }
         : null,
     };
   }
@@ -300,6 +360,7 @@ export function createMetrics() {
     let ttftCount = 0;
     let speedOutputSum = 0;
     let speedStreamSum = 0;
+    let modelTimeSec = 0;
     let lastModelName = '';
 
     for (const c of calls) {
@@ -313,6 +374,10 @@ export function createMetrics() {
       if (c.isCompleted && c.ttftSec !== null && Number.isFinite(c.ttftSec) && c.ttftSec >= 0) {
         ttftSum += c.ttftSec;
         ttftCount += 1;
+        modelTimeSec += c.ttftSec;
+      }
+      if (c.isCompleted && c.streamSec !== null && Number.isFinite(c.streamSec) && c.streamSec >= 0) {
+        modelTimeSec += c.streamSec;
       }
       if (c.isCompleted && c.streamSec !== null && c.streamSec >= 0.05 && c.output > 0) {
         speedOutputSum += c.output;
@@ -336,12 +401,29 @@ export function createMetrics() {
       cacheHit,
       avgTtftSec,
       tps,
+      modelTimeSec: modelTimeSec > 0 ? modelTimeSec : null,
       calls: calls.length,
       modelName: lastModelName,
     };
   }
 
-  function computeSessionStats(rows, status, selectedModelLabel) {
+  function computeToolDurationSec(steps) {
+    const list = Array.isArray(steps) ? steps : [];
+    const intervals = [];
+    for (const st of list) {
+      if (!st || st.type !== 'CORTEX_STEP_TYPE_GENERIC') continue;
+      const md = st.metadata;
+      const start = parseIsoMs(md?.startedAt ?? md?.createdAt);
+      const end = parseIsoMs(md?.completedAt);
+      if (start !== null && end !== null && end >= start) {
+        intervals.push([start, end]);
+      }
+    }
+    const ms = mergeIntervalsMs(intervals);
+    return ms > 0 ? ms / 1000 : null;
+  }
+
+  function computeSessionStats(rows, status, selectedModelLabel, steps) {
     const calls = dedupCalls(rows);
     const agg = aggregateCalls(calls);
     const selected = aliases(selectedModelLabel, status);
@@ -359,8 +441,17 @@ export function createMetrics() {
       }
     }
 
+    let userTurns = 0;
+    if (Array.isArray(steps)) {
+      for (const st of steps) {
+        if (st?.type === 'CORTEX_STEP_TYPE_USER_INPUT') userTurns += 1;
+      }
+    }
+
     return {
       context: preferredContext ?? fallbackContext,
+      userTurns,
+      toolTimeSec: computeToolDurationSec(steps),
       ...agg,
     };
   }
@@ -485,6 +576,7 @@ export function createMetrics() {
     aggregateCalls,
     computeSessionStats,
     computeTurnUsages,
+    computeToolDurationSec,
     formatTokensCompact,
     formatTokensFull,
     formatCacheHit,

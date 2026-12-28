@@ -170,3 +170,42 @@ test('Relative reset formatting in Chinese', () => {
   assert.equal(m.formatResetRelative('2026-12-28T12:00:10Z', now), '即将重置');
   assert.equal(m.formatResetRelative(null, now), null);
 });
+
+test('Context breakdown buckets and session model/tool durations merge overlaps', () => {
+  const rows = [
+    {
+      executionId: 'u1',
+      chatModel: {
+        modelDisplayName: 'Gemini Helium (XHigh)',
+        timeToFirstToken: '2.0s',
+        streamingDuration: '4.0s',
+        usage: { responseId: 'd1', inputTokens: '100', cacheReadTokens: '900', outputTokens: '200' },
+        chatStartMetadata: {
+          contextWindowMetadata: {
+            estimatedTokensUsed: 195000,
+            maxContextTokens: 1000000,
+            tokenBreakdown: {
+              groups: [
+                { type: 'TOKEN_TYPE_SYSTEM_PROMPT', source: 'TOKEN_SOURCE_SYSTEM', numTokens: 3100 },
+                { type: 'TOKEN_TYPE_TOOLS', source: 'TOKEN_SOURCE_SYSTEM', numTokens: 100000 },
+                { type: 'TOKEN_TYPE_MCP_TOOLS', source: 'TOKEN_SOURCE_SYSTEM', numTokens: 20000 },
+                { type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 35800 },
+              ],
+            },
+          },
+        },
+      },
+    },
+  ];
+  const steps = [
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', metadata: { executionId: 'u1' } },
+    { type: 'CORTEX_STEP_TYPE_GENERIC', metadata: { startedAt: '2026-12-28T10:00:00.000Z', completedAt: '2026-12-28T10:00:10.000Z' } },
+    // Overlapping parallel tool call: 10:00:05..10:00:15 -> merged union is 15s, not 20s
+    { type: 'CORTEX_STEP_TYPE_GENERIC', metadata: { startedAt: '2026-12-28T10:00:05.000Z', completedAt: '2026-12-28T10:00:15.000Z' } },
+  ];
+  const stats = m.computeSessionStats(rows, null, 'Gemini Helium (XHigh)', steps);
+  assert.deepEqual(stats.context.breakdown, { system: 3100, tools: 120000, messages: 35800 });
+  assert.equal(stats.userTurns, 1);
+  assert.equal(stats.modelTimeSec, 6);
+  assert.equal(stats.toolTimeSec, 15);
+});

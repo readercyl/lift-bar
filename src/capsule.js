@@ -28,6 +28,13 @@
     '<path d="M3 8v4.5c0 1.05 2.24 1.9 5 1.9s5-.85 5-1.9V8"></path>' +
     '</svg>';
 
+  const GAUGE_SVG =
+    '<svg data-qc-mini-icon viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M3.05 11.5a6 6 0 1 1 9.9 0"></path>' +
+    '<path d="M8 8.5l2.8-2.8"></path>' +
+    '<circle cx="8" cy="9" r="0.8" fill="currentColor"></circle>' +
+    '</svg>';
+
   const styleEl = document.createElement('style');
   styleEl.setAttribute('data-qc-capsule-style', version);
   styleEl.textContent = cssText;
@@ -95,12 +102,12 @@
   let openTimer = 0;
   let closeTimer = 0;
 
-  function isVisible(el) {
+  function isVisible(el, ignoreInert = false) {
     return Boolean(
       el &&
       el.isConnected &&
       el.getClientRects().length > 0 &&
-      !el.closest('[inert], [aria-hidden="true"]') &&
+      (ignoreInert || !el.closest('[inert], [aria-hidden="true"]')) &&
       getComputedStyle(el).visibility === 'visible',
     );
   }
@@ -140,10 +147,11 @@
 
   function findChatScope() {
     const footers = [...document.querySelectorAll(FOOTER_SELECTOR)].filter(f =>
-      !f.closest(SIDE_PANEL_SELECTOR) && isVisible(f) && isVisible(f.querySelector(PICKER_SELECTOR)),
+      !f.closest(SIDE_PANEL_SELECTOR) && isVisible(f, true) && isVisible(f.querySelector(PICKER_SELECTOR), true),
     );
     if (footers.length !== 1) return null;
     const footer = footers[0];
+    const dimmed = Boolean(footer.closest('[inert], [aria-hidden="true"]'));
     const picker = footer.querySelector(PICKER_SELECTOR);
     const model =
       picker?.getAttribute('data-model-label')?.trim() ||
@@ -151,13 +159,13 @@
       picker?.textContent?.replace(/\s+/g, ' ').trim() ||
       '';
     for (let pane = footer.parentElement; pane && pane !== document.body; pane = pane.parentElement) {
-      const views = [...pane.querySelectorAll(VIEW_SELECTOR)].filter(v => !v.closest(SIDE_PANEL_SELECTOR) && isVisible(v));
+      const views = [...pane.querySelectorAll(VIEW_SELECTOR)].filter(v => !v.closest(SIDE_PANEL_SELECTOR) && isVisible(v, true));
       if (!views.length) continue;
       const view = views.length === 1 ? views[0] : null;
       const id = view?.getAttribute('data-cascade-id') || null;
-      return { footer, view, model, id: id === 'conversation' ? null : id };
+      return { footer, view, model, dimmed, id: id === 'conversation' ? null : id };
     }
-    return { footer, view: null, model, id: null };
+    return { footer, view: null, model, dimmed, id: null };
   }
 
   function createSession(id, model) {
@@ -173,6 +181,9 @@
       busy: false,
       stats: {
         context: null,
+        userTurns: 0,
+        toolTimeSec: null,
+        modelTimeSec: null,
         total: 0,
         input: 0,
         cacheRead: 0,
@@ -208,7 +219,7 @@
     }
     if (active.model !== nextModel) {
       active.model = nextModel;
-      active.stats = metrics.computeSessionStats(active.rawRows, quotaState.status, active.model);
+      active.stats = metrics.computeSessionStats(active.rawRows, quotaState.status, active.model, active.steps);
     }
   }
 
@@ -226,7 +237,7 @@
       if (summaryRes.status === 'fulfilled' || statusRes.status === 'fulfilled') {
         quotaState.lastAt = Date.now();
         if (active) {
-          active.stats = metrics.computeSessionStats(active.rawRows, quotaState.status, active.model);
+          active.stats = metrics.computeSessionStats(active.rawRows, quotaState.status, active.model, active.steps);
         }
       }
       if (!quotaState.summary) quotaState.nextAt = Date.now() + 5_000;
@@ -278,7 +289,7 @@
         session.steps = steps;
         session.numTotalSteps = numSteps;
         session.numTotalGm = numGm;
-        session.stats = metrics.computeSessionStats(session.rawRows, quotaState.status, session.model);
+        session.stats = metrics.computeSessionStats(session.rawRows, quotaState.status, session.model, session.steps);
         session.turns = metrics.computeTurnUsages(session.steps, session.rawRows);
         scheduleRender();
       }
@@ -367,7 +378,7 @@
     const [left, right] = footer.children;
     if (!left || !right) return false;
     const bounds = footer.getBoundingClientRect();
-    const occupied = [...left.querySelectorAll(CONTROL_SELECTOR)].filter(isVisible);
+    const occupied = [...left.querySelectorAll(CONTROL_SELECTOR)].filter(n => isVisible(n, true));
     const lo = Math.max(bounds.left, ...occupied.map(n => n.getBoundingClientRect().right)) + 8;
     const hi = right.getBoundingClientRect().left - 8;
     const available = hi - lo;
@@ -474,14 +485,69 @@
         els.push(div);
         continue;
       }
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        if (entry.nodeType === 1) els.push(entry);
+        continue;
+      }
       const [k, v] = entry;
       const dt = document.createElement('dt');
-      dt.textContent = k;
+      if (k && typeof k === 'object' && k.swatch) {
+        dt.setAttribute('data-qc-legend-label', '');
+        const sw = document.createElement('span');
+        sw.setAttribute('data-qc-swatch', k.swatch);
+        dt.append(sw, document.createTextNode(k.label));
+      } else {
+        dt.textContent = k;
+      }
       const dd = document.createElement('dd');
       dd.textContent = v;
       els.push(dt, dd);
     }
     popDl.replaceChildren(...els);
+  }
+
+  function buildContextSection(ctx) {
+    const items = [];
+    if (!ctx || !ctx.max) {
+      items.push(['上下文', '暂无数据']);
+      return items;
+    }
+    const pct = Math.min(100, Math.max(0, (ctx.used / ctx.max) * 100));
+    const pctText = `${Math.round(pct)}%`;
+    const head = document.createElement('div');
+    head.setAttribute('data-qc-popover-section-head', '');
+    const title = document.createElement('span');
+    title.setAttribute('data-qc-popover-section-title', '');
+    title.innerHTML = `上下文已用 <strong>${pctText}</strong>`;
+    const meta = document.createElement('span');
+    meta.setAttribute('data-qc-popover-section-meta', '');
+    meta.textContent = `~${metrics.formatTokensCompact(ctx.used)} / ${metrics.formatTokensCompact(ctx.max)}`;
+    head.append(title, meta);
+    items.push(head);
+
+    if (ctx.breakdown) {
+      const barEl = document.createElement('div');
+      barEl.setAttribute('data-qc-ctx-bar', '');
+      const segments = [
+        ['system', ctx.breakdown.system, '系统提示词'],
+        ['tools', ctx.breakdown.tools, '工具定义'],
+        ['messages', ctx.breakdown.messages, '对话消息'],
+      ];
+      for (const [key, val] of segments) {
+        if (val <= 0) continue;
+        const seg = document.createElement('span');
+        seg.setAttribute('data-qc-ctx-seg', key);
+        seg.style.width = `${Math.max(0.5, (val / ctx.max) * 100)}%`;
+        barEl.append(seg);
+      }
+      items.push(barEl);
+      for (const [key, val, label] of segments) {
+        items.push([{ swatch: key, label }, `~${metrics.formatTokensCompact(val)}`]);
+      }
+    } else {
+      items.push(['已用 / 上限', `≈ ${metrics.formatTokensFull(ctx.used)} / ${metrics.formatTokensFull(ctx.max)}`]);
+    }
+    return items;
   }
 
   function renderPopoverContent(windows, stats) {
@@ -503,9 +569,25 @@
           })
         : [['额度', '暂无数据']];
       rows.push(
-        ['上下文', stats.context ? `≈ ${metrics.formatTokensFull(stats.context.used)} / ${metrics.formatTokensFull(stats.context.max)}` : '暂无数据'],
         ['首 token 平均 (TTFT)', metrics.formatSeconds(stats.avgTtftSec)],
         ['输出速度 (TPS)', metrics.formatTps(stats.tps)],
+        'divider',
+        ...buildContextSection(stats.context),
+        'divider',
+      );
+      const statHead = document.createElement('div');
+      statHead.setAttribute('data-qc-popover-section-head', '');
+      const sTitle = document.createElement('span');
+      sTitle.setAttribute('data-qc-popover-section-title', '');
+      sTitle.innerHTML = `${GAUGE_SVG}<strong>会话统计</strong>`;
+      const sMeta = document.createElement('span');
+      sMeta.setAttribute('data-qc-popover-section-meta', '');
+      sMeta.textContent = `${stats.userTurns || active?.turns?.length || 0} 轮 ${stats.calls || 0} 步`;
+      statHead.append(sTitle, sMeta);
+      rows.push(
+        statHead,
+        ['模型用时', metrics.formatSeconds(stats.modelTimeSec)],
+        ['工具调用用时', metrics.formatSeconds(stats.toolTimeSec)],
       );
       if (showTokenInQuotaPopover) {
         rows.push(
@@ -708,6 +790,12 @@
     }
 
     bar.hidden = false;
+    if (scope.dimmed) {
+      bar.setAttribute('data-qc-dimmed', '');
+      closePopover(false);
+    } else {
+      bar.removeAttribute('data-qc-dimmed');
+    }
     const placed = positionBar(scope.footer);
     bar.hidden = !placed;
 
@@ -735,7 +823,7 @@
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['data-cascade-id', 'data-model-label', 'hidden', 'class'],
+    attributeFilter: ['data-cascade-id', 'data-model-label', 'hidden', 'class', 'inert', 'aria-hidden'],
   });
 
   window.addEventListener('resize', scheduleRender, { signal });
