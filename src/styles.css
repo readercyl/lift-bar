@@ -155,6 +155,13 @@ html.dark [data-liftbar-turn-badge],
   color: var(--lb-fg);
 }
 
+[data-liftbar-pill-icon] {
+  width: 12px;
+  height: 12px;
+  color: var(--lb-muted);
+  flex-shrink: 0;
+}
+
 [data-liftbar-db-icon] {
   width: 12px;
   height: 12px;

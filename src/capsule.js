@@ -369,6 +369,12 @@
 
   function buildQuotaPill(windows, stats) {
     const frag = [];
+    const iconWrap = document.createElement('span');
+    iconWrap.style.display = 'inline-flex';
+    iconWrap.innerHTML = QUOTA_SVG;
+    const icon = iconWrap.firstChild;
+    icon?.setAttribute('data-liftbar-pill-icon', '');
+    if (icon) frag.push(icon);
 
     if (windows.length) {
       for (const w of windows) {
