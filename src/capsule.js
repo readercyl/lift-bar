@@ -36,6 +36,12 @@
     '<circle cx="8" cy="9" r="0.8" fill="currentColor"></circle>' +
     '</svg>';
 
+  const QUOTA_SVG =
+    '<svg data-liftbar-mini-icon viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<circle cx="8" cy="8" r="5.5"></circle>' +
+    '<path d="M8 2.5V8l3.9 2.3"></path>' +
+    '</svg>';
+
   const styleEl = document.createElement('style');
   styleEl.setAttribute('data-liftbar-capsule-style', version);
   styleEl.textContent = cssText;
@@ -630,7 +636,7 @@
     }
 
     if (activePop.kind === 'quota') {
-      popTitle.textContent = '额度与用量';
+      popTitle.innerHTML = QUOTA_SVG + '<span>额度与用量</span>';
       popTotal.hidden = true;
       popClose.hidden = true;
       const rows = windows.length
