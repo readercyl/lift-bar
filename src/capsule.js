@@ -89,7 +89,9 @@
   // State
   let csrfToken = null;
   let quotaState = { summary: null, status: null, lastAt: 0, nextAt: 0, busy: false };
-  let active = null; // { id, model, rows, rowsByKey, offset, steps, numSteps, numGm, nextAt, busy, stats, turns }
+  const sessionCache = new Map(); // cascadeId -> session (LRU capped at 50)
+  const MAX_CACHED_SESSIONS = 50;
+  let active = null; // { id, model, rawRows, offset, steps, numTotalSteps, numTotalGm, runStatus, loaded, nextAt, busy, stats, turns }
   let observedFooter = null;
   let lastQuotaSig = '';
   let lastTokenSig = '';
@@ -178,6 +180,7 @@
       numTotalSteps: -1,
       numTotalGm: -1,
       runStatus: '',
+      loaded: false,
       nextAt: 0,
       busy: false,
       stats: {
@@ -201,27 +204,50 @@
     };
   }
 
+  function touchCache(session) {
+    if (!session?.id) return;
+    if (sessionCache.has(session.id)) sessionCache.delete(session.id);
+    sessionCache.set(session.id, session);
+    if (sessionCache.size > MAX_CACHED_SESSIONS) {
+      const oldestKey = sessionCache.keys().next().value;
+      sessionCache.delete(oldestKey);
+    }
+  }
+
   function syncScope(scope, token) {
     if (token !== csrfToken) {
       csrfToken = token;
       quotaState = { summary: null, status: null, lastAt: 0, nextAt: 0, busy: false };
+      sessionCache.clear();
       active = null;
     }
     const nextId = scope?.id || null;
     const nextModel = scope?.model || '';
     if (!nextId) {
       active = null;
-      return;
+      return false;
     }
     if (!active || active.id !== nextId) {
       closePopover(false);
-      active = createSession(nextId, nextModel);
-      return;
+      const cached = sessionCache.get(nextId);
+      if (cached) {
+        active = cached;
+        if (active.model !== nextModel) {
+          active.model = nextModel;
+          active.stats = metrics.computeSessionStats(active.rawRows, quotaState.status, active.model, active.steps);
+        }
+        active.nextAt = 0; // Immediate silent background sync for fresh updates.
+      } else {
+        active = createSession(nextId, nextModel);
+      }
+      touchCache(active);
+      return true;
     }
     if (active.model !== nextModel) {
       active.model = nextModel;
       active.stats = metrics.computeSessionStats(active.rawRows, quotaState.status, active.model, active.steps);
     }
+    return false;
   }
 
   function refreshQuota(token) {
@@ -309,8 +335,13 @@
         session.numTotalSteps = numSteps;
         session.numTotalGm = numGm;
         session.runStatus = runStatus;
+        session.loaded = true;
         session.stats = metrics.computeSessionStats(session.rawRows, quotaState.status, session.model, session.steps);
         session.turns = metrics.computeTurnUsages(session.steps, session.rawRows);
+        touchCache(session);
+        scheduleRender();
+      } else if (!session.loaded) {
+        session.loaded = true;
         scheduleRender();
       }
     } catch {
@@ -356,17 +387,17 @@
       frag.push(wrap);
     }
 
-    const hasSessionData = Boolean(active && stats.total > 0);
+    const hasSessionSlot = Boolean(active && (!active.loaded || stats.total > 0));
     const sep = document.createElement('span');
     sep.setAttribute('data-qc-sep', '');
     sep.setAttribute('data-qc-opt', 'sep');
-    sep.hidden = !hasSessionData;
+    sep.hidden = !hasSessionSlot;
     frag.push(sep);
 
     const ring = document.createElement('span');
     ring.setAttribute('data-qc-ring', '');
     ring.setAttribute('data-qc-opt', 'ring');
-    ring.hidden = !hasSessionData;
+    ring.hidden = !hasSessionSlot;
     const ctxPct = stats.context?.max > 0
       ? Math.min(100, Math.max(0, (stats.context.used / stats.context.max) * 100))
       : 0;
@@ -379,14 +410,14 @@
     const tps = document.createElement('span');
     tps.setAttribute('data-qc-tps', '');
     tps.setAttribute('data-qc-opt', 'tps');
-    tps.hidden = !hasSessionData;
+    tps.hidden = !hasSessionSlot;
     tps.textContent = metrics.formatTps(stats.tps);
     frag.push(tps);
 
     const ariaParts = windows.length
       ? windows.map(w => `${w.period === '5h' ? '5小时额度' : w.period === 'weekly' ? '周额度' : '额度'} ${w.percent}%`)
       : ['额度暂无数据'];
-    if (hasSessionData && stats.tps) ariaParts.push(`输出速度 ${metrics.formatTps(stats.tps)}`);
+    if (hasSessionSlot && stats.tps) ariaParts.push(`输出速度 ${metrics.formatTps(stats.tps)}`);
     quotaPill.setAttribute('aria-label', ariaParts.join('，'));
 
     quotaPill.replaceChildren(...frag);
@@ -396,12 +427,14 @@
     const iconWrap = document.createElement('span');
     iconWrap.style.display = 'inline-flex';
     iconWrap.innerHTML = DB_SVG;
-    const totalSpan = makeSpan('data-qc-token-text', `${metrics.formatTokensCompact(stats.total)} tok`);
+    const totalText = stats.total > 0 ? `${metrics.formatTokensCompact(stats.total)} tok` : '— tok';
+    const hitText = metrics.formatCacheHit(stats.cacheHit);
+    const totalSpan = makeSpan('data-qc-token-text', totalText);
     const hitWrap = document.createElement('span');
     hitWrap.setAttribute('data-qc-token-hit', '');
     hitWrap.setAttribute('data-qc-opt', 'hit');
-    hitWrap.textContent = `· 缓存命中 ${metrics.formatCacheHit(stats.cacheHit)}`;
-    tokenPill.setAttribute('aria-label', `Token 总用量 ${metrics.formatTokensCompact(stats.total)} tok，缓存命中 ${metrics.formatCacheHit(stats.cacheHit)}`);
+    hitWrap.textContent = `· 命中 ${hitText}`;
+    tokenPill.setAttribute('aria-label', `Token 总用量 ${totalText}，命中 ${hitText}`);
     tokenPill.replaceChildren(iconWrap.firstChild, totalSpan, hitWrap);
   }
 
@@ -419,23 +452,22 @@
     const tpsEl = quotaPill.querySelector('[data-qc-opt="tps"]');
     const ringEl = quotaPill.querySelector('[data-qc-opt="ring"]');
     const sepEl = quotaPill.querySelector('[data-qc-opt="sep"]');
-    const hasSessionData = Boolean(active && active.stats?.total > 0);
+    const hasSessionSlot = Boolean(active && (!active.loaded || active.stats?.total > 0));
     const hitPct = metrics.formatCacheHit(active?.stats?.cacheHit);
 
     // Reset all optional parts visible before measuring
-    tokenPill.hidden = !hasSessionData;
+    tokenPill.hidden = !hasSessionSlot;
     if (hitEl) {
-      hitEl.hidden = !hasSessionData;
-      hitEl.textContent = `· 缓存命中 ${hitPct}`;
+      hitEl.hidden = !hasSessionSlot;
+      hitEl.textContent = `· 命中 ${hitPct}`;
     }
-    if (tpsEl) tpsEl.hidden = !hasSessionData;
-    if (ringEl) ringEl.hidden = !hasSessionData;
-    if (sepEl) sepEl.hidden = !hasSessionData;
+    if (tpsEl) tpsEl.hidden = !hasSessionSlot;
+    if (ringEl) ringEl.hidden = !hasSessionSlot;
+    if (sepEl) sepEl.hidden = !hasSessionSlot;
     showTokenInQuotaPopover = false;
 
-    const steps = hasSessionData
+    const steps = hasSessionSlot
       ? [
-          () => { if (hitEl) hitEl.textContent = `· 命中 ${hitPct}`; },
           () => { if (hitEl) hitEl.hidden = true; },
           () => { tokenPill.hidden = true; showTokenInQuotaPopover = true; },
           () => { if (tpsEl) tpsEl.hidden = true; },
@@ -648,7 +680,7 @@
       popTotal.textContent = `${metrics.formatTokensFull(stats.total)} tok`;
       popClose.hidden = true;
       const rows = [
-        ['缓存命中', metrics.formatCacheHit(stats.cacheHit)],
+        ['命中', metrics.formatCacheHit(stats.cacheHit)],
         ['未缓存输入', `${metrics.formatTokensFull(stats.input)} tok`],
         ['缓存读取', `${metrics.formatTokensFull(stats.cacheRead)} tok`],
       ];
@@ -798,7 +830,10 @@
     if (signal.aborted) return;
     const scope = findChatScope();
     const token = readCsrfToken();
-    syncScope(scope, token);
+    const switched = syncScope(scope, token);
+    if (switched && token && active) {
+      void refreshSession(active, token);
+    }
 
     if (observedFooter !== scope?.footer) {
       resizeObserver.disconnect();
@@ -828,7 +863,7 @@
       tps: null,
     };
 
-    const qSig = JSON.stringify({ has: Boolean(active && stats.total > 0), w: windows, c: stats.context, t: stats.tps });
+    const qSig = JSON.stringify({ has: Boolean(active && (!active.loaded || stats.total > 0)), w: windows, c: stats.context, t: stats.tps });
     if (qSig !== lastQuotaSig) {
       buildQuotaPill(windows, stats);
       lastQuotaSig = qSig;
@@ -906,6 +941,7 @@
     popover.remove();
     styleEl.remove();
     document.querySelectorAll('[data-qc-turn-badge]').forEach(el => el.remove());
+    sessionCache.clear();
     if (window.__qcQuotaCapsule?.version === version) {
       delete window.__qcQuotaCapsule;
     }
