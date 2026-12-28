@@ -430,13 +430,21 @@
     iconWrap.innerHTML = DB_SVG;
     const totalText = stats.total > 0 ? `${metrics.formatTokensCompact(stats.total)} tok` : '— tok';
     const hitText = metrics.formatCacheHit(stats.cacheHit);
+    const hitPct = Number.isFinite(stats.cacheHit) ? stats.cacheHit * 100 : NaN;
     const totalSpan = makeSpan('data-liftbar-token-text', totalText);
+    const sep = document.createElement('span');
+    sep.setAttribute('data-liftbar-sep', '');
+    sep.setAttribute('data-liftbar-opt', 'hit-sep');
     const hitWrap = document.createElement('span');
     hitWrap.setAttribute('data-liftbar-token-hit', '');
     hitWrap.setAttribute('data-liftbar-opt', 'hit');
-    hitWrap.textContent = `· 命中 ${hitText}`;
+    const hitLabel = makeSpan('data-liftbar-metric-label', '命中');
+    const hitVal = makeSpan('data-liftbar-token-hit-val', hitText, {
+      tone: Number.isFinite(hitPct) ? metrics.quotaTone(hitPct) : undefined,
+    });
+    hitWrap.append(hitLabel, hitVal);
     tokenPill.setAttribute('aria-label', `Token 总用量 ${totalText}，命中 ${hitText}`);
-    tokenPill.replaceChildren(iconWrap.firstChild, totalSpan, hitWrap);
+    tokenPill.replaceChildren(iconWrap.firstChild, totalSpan, sep, hitWrap);
   }
 
   function positionBar(footer) {
@@ -450,18 +458,16 @@
     if (available <= 60) return false;
 
     const hitEl = tokenPill.querySelector('[data-liftbar-opt="hit"]');
+    const hitSepEl = tokenPill.querySelector('[data-liftbar-opt="hit-sep"]');
     const tpsEl = quotaPill.querySelector('[data-liftbar-opt="tps"]');
     const ringEl = quotaPill.querySelector('[data-liftbar-opt="ring"]');
     const sepEl = quotaPill.querySelector('[data-liftbar-opt="sep"]');
     const hasSessionSlot = Boolean(active && (!active.loaded || active.stats?.total > 0));
-    const hitPct = metrics.formatCacheHit(active?.stats?.cacheHit);
 
     // Reset all optional parts visible before measuring
     tokenPill.hidden = !hasSessionSlot;
-    if (hitEl) {
-      hitEl.hidden = !hasSessionSlot;
-      hitEl.textContent = `· 命中 ${hitPct}`;
-    }
+    if (hitEl) hitEl.hidden = !hasSessionSlot;
+    if (hitSepEl) hitSepEl.hidden = !hasSessionSlot;
     if (tpsEl) tpsEl.hidden = !hasSessionSlot;
     if (ringEl) ringEl.hidden = !hasSessionSlot;
     if (sepEl) sepEl.hidden = !hasSessionSlot;
@@ -469,7 +475,7 @@
 
     const steps = hasSessionSlot
       ? [
-          () => { if (hitEl) hitEl.hidden = true; },
+          () => { if (hitEl) hitEl.hidden = true; if (hitSepEl) hitSepEl.hidden = true; },
           () => { tokenPill.hidden = true; showTokenInQuotaPopover = true; },
           () => { if (tpsEl) tpsEl.hidden = true; },
           () => { if (ringEl) ringEl.hidden = true; if (sepEl) sepEl.hidden = true; },
@@ -629,7 +635,7 @@
     if (activePop.kind === 'quota') {
       popTitle.textContent = '额度与用量';
       popTotal.hidden = true;
-      popClose.hidden = !activePop.pinned;
+      popClose.hidden = true;
       const rows = windows.length
         ? windows.map(w => {
             const label = w.period === '5h' ? '5h' : w.period === 'weekly' ? '周' : '额度';

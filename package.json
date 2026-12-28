@@ -7,9 +7,15 @@
   "scripts": {
     "start": "node src/daemon.mjs",
     "once": "node src/daemon.mjs --once",
+    "update": "node src/daemon.mjs --update",
     "remove": "node src/daemon.mjs --remove",
     "status": "node src/daemon.mjs --status",
     "test": "node --test tests/*.test.mjs"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/readercyl/lift-bar.git"
   },
   "engines": {
     "node": ">=22"

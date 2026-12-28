@@ -84,13 +84,14 @@ html.dark [data-liftbar-turn-badge],
   align-items: center;
   gap: 6px;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 9px;
   margin: 0;
   border: 1px solid var(--lb-border);
   border-radius: 999px;
   background: var(--lb-bg);
   color: var(--lb-fg);
   font-size: 11px;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -173,13 +174,26 @@ html.dark [data-liftbar-turn-badge],
 
 [data-liftbar-token-text] {
   color: var(--lb-fg);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 [data-liftbar-token-hit] {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   color: var(--lb-muted);
   font-weight: 500;
 }
+
+[data-liftbar-token-hit-val] {
+  font-weight: 600;
+  color: var(--lb-fg);
+}
+
+[data-liftbar-token-hit-val][data-liftbar-tone="high"] { color: var(--lb-high); }
+[data-liftbar-token-hit-val][data-liftbar-tone="medium"] { color: var(--lb-medium); }
+[data-liftbar-token-hit-val][data-liftbar-tone="low"] { color: var(--lb-low); }
+[data-liftbar-token-hit-val][data-liftbar-tone="critical"] { color: var(--lb-critical); }
 
 /* Popover card (shared by Quota pill, Token pill, and Turn-end badge) */
 [data-liftbar-capsule-popover] {

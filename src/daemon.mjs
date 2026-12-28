@@ -10,20 +10,28 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_DIR = path.resolve(__dirname, '..');
 const LAUNCHD_LABEL = 'com.qingcheng.lift-bar';
 const PORT_FILE = process.env.AGY_DEVTOOLS_PORT_FILE ||
   path.join(os.homedir(), 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
 const POLL_MS = 2500;
+const AUTO_UPDATE_ENABLED = process.env.LIFTBAR_AUTO_UPDATE !== '0';
+const UPDATE_CHECK_INTERVAL_MS = Math.max(
+  60_000,
+  Number(process.env.LIFTBAR_UPDATE_INTERVAL_MS || 6 * 60 * 60 * 1000),
+);
 const SOURCE_FILES = [
   path.join(__dirname, 'styles.css'),
   path.join(__dirname, 'capsule.js'),
   path.join(__dirname, 'metrics.js'),
 ];
+const DAEMON_FILE = path.join(__dirname, 'daemon.mjs');
 
 const args = new Set(process.argv.slice(2));
 const MODE_ONCE = args.has('--once');
 const MODE_REMOVE = args.has('--remove');
 const MODE_STATUS = args.has('--status');
+const MODE_UPDATE = args.has('--update');
 
 let cachedBundle = null;
 let cachedMtimeKey = '';
@@ -163,11 +171,63 @@ function readLaunchdStatus() {
   }
 }
 
+function gitExec(gitArgs, timeout = 15_000) {
+  return execFileSync('git', gitArgs, {
+    cwd: REPO_DIR,
+    encoding: 'utf8',
+    timeout,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function checkAndApplyUpdate() {
+  if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
+    return { updated: false, reason: 'not_git_repo' };
+  }
+  try {
+    const branch = gitExec(['rev-parse', '--abbrev-ref', 'HEAD']);
+    if (branch !== 'main') return { updated: false, reason: `branch:${branch}` };
+    const dirty = gitExec(['status', '--porcelain']);
+    if (dirty) return { updated: false, reason: 'dirty_worktree' };
+
+    const daemonHashBefore = crypto.createHash('sha256').update(fs.readFileSync(DAEMON_FILE)).digest('hex');
+    gitExec(['fetch', '--quiet', 'origin', 'main']);
+    const localHead = gitExec(['rev-parse', 'HEAD']);
+    const remoteHead = gitExec(['rev-parse', 'origin/main']);
+    if (localHead === remoteHead) {
+      return { updated: false, reason: 'up_to_date', head: localHead.slice(0, 7) };
+    }
+    try {
+      gitExec(['merge-base', '--is-ancestor', localHead, remoteHead]);
+    } catch {
+      return { updated: false, reason: 'diverged' };
+    }
+    gitExec(['pull', '--ff-only', '--quiet', 'origin', 'main']);
+    const nextHead = gitExec(['rev-parse', 'HEAD']);
+    const daemonHashAfter = crypto.createHash('sha256').update(fs.readFileSync(DAEMON_FILE)).digest('hex');
+    return {
+      updated: true,
+      from: localHead.slice(0, 7),
+      to: nextHead.slice(0, 7),
+      restartRequired: daemonHashBefore !== daemonHashAfter,
+    };
+  } catch (err) {
+    return { updated: false, reason: 'error', message: String(err?.message || err).split('\n')[0] };
+  }
+}
+
 async function runStatus() {
   const daemon = readLaunchdStatus();
+  let gitHead = null;
+  try { gitHead = gitExec(['rev-parse', '--short', 'HEAD'], 3000); } catch {}
+  const autoUpdate = {
+    enabled: AUTO_UPDATE_ENABLED,
+    intervalMinutes: Math.round(UPDATE_CHECK_INTERVAL_MS / 60_000),
+    head: gitHead,
+  };
   const port = readPort();
   if (!port) {
-    console.log(JSON.stringify({ daemon, port: null, targets: [] }, null, 2));
+    console.log(JSON.stringify({ daemon, autoUpdate, port: null, targets: [] }, null, 2));
     return;
   }
   const targets = await listPageTargets(port);
@@ -180,7 +240,7 @@ async function runStatus() {
       states.push({ id: t.id, title: t.title, error: err.message });
     }
   }
-  console.log(JSON.stringify({ daemon, port, targets: states }, null, 2));
+  console.log(JSON.stringify({ daemon, autoUpdate, port, targets: states }, null, 2));
 }
 
 async function runRemove() {
@@ -253,6 +313,12 @@ async function syncOnce() {
 
 if (MODE_STATUS) {
   await runStatus();
+} else if (MODE_UPDATE) {
+  const res = checkAndApplyUpdate();
+  console.log(JSON.stringify(res, null, 2));
+  if (res.updated && res.restartRequired) {
+    console.log('[lift-bar] daemon updated; restart launchd service to apply daemon.mjs changes.');
+  }
 } else if (MODE_REMOVE) {
   await runRemove();
 } else if (MODE_ONCE) {
@@ -260,6 +326,7 @@ if (MODE_STATUS) {
   if (!ok) process.exit(1);
 } else {
   let stopping = false;
+  let nextUpdateAt = Date.now() + 60_000;
   const stop = () => { stopping = true; process.exit(0); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
@@ -269,9 +336,17 @@ if (MODE_STATUS) {
   process.on('unhandledRejection', err => {
     console.error(`[${new Date().toISOString()}] unhandledRejection: ${err?.message || err}`);
   });
-  console.log(`[${new Date().toISOString()}] lift-bar daemon started (${getBundle().version})`);
+  console.log(`[${new Date().toISOString()}] lift-bar daemon started (${getBundle().version}, autoUpdate=${AUTO_UPDATE_ENABLED})`);
   while (!stopping) {
     try {
+      if (AUTO_UPDATE_ENABLED && Date.now() >= nextUpdateAt) {
+        nextUpdateAt = Date.now() + UPDATE_CHECK_INTERVAL_MS;
+        const upd = checkAndApplyUpdate();
+        if (upd.updated) {
+          console.log(`[${new Date().toISOString()}] auto-updated ${upd.from} -> ${upd.to} (restart=${upd.restartRequired})`);
+          if (upd.restartRequired) process.exit(0); // launchd KeepAlive brings up new daemon.mjs cleanly.
+        }
+      }
       await syncOnce();
     } catch (err) {
       noteOnce(`sync error: ${err?.message || err}`);

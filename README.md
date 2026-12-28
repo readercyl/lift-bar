@@ -30,11 +30,12 @@
 # 运行单元测试
 npm test
 
-# 安装开机自启后台守护进程（launchd，随打开反重力自动挂载）
+# 安装开机自启后台守护进程（launchd，随打开反重力自动挂载，并默认每 6 小时自动跟进仓库更新）
 /bin/bash install.sh
 
-# 查看状态 / 仅注入一次 / 移除注入
+# 查看状态 / 立即检查更新 / 仅注入一次 / 移除注入
 npm run status
+npm run update
 npm run once
 npm run remove
 
@@ -42,4 +43,6 @@ npm run remove
 /bin/bash uninstall.sh
 ```
 
-> 说明：工具通过监听 `~/Library/Application Support/Antigravity/DevToolsActivePort` 自动挂载，并自动检测 `src/` 变动热更新。如果停用 Cockpit 后冷启动 Antigravity 未出现胶囊，运行 `/bin/bash bin/launch-antigravity.sh`（即带 `--remote-debugging-port=0` 启动 Antigravity）。
+> 说明：
+> - **自动升级**：通过 `git clone` 安装的用户，守护进程会在工作区干净且位于 `main` 分支时自动 `fetch` 并 `--ff-only` 拉取公开仓库更新（前端文件热更新秒生效；`daemon.mjs` 变更时自动交由 `launchd` 无感重启）。如需关闭自动升级，设置环境变量 `LIFTBAR_AUTO_UPDATE=0`；手动改动过本地文件或 ZIP 下载的副本会安全跳过，绝不覆盖本地修改。
+> - **冷启动说明**：工具通过监听 `~/Library/Application Support/Antigravity/DevToolsActivePort` 自动挂载。如果停用 Cockpit 后冷启动 Antigravity 未出现胶囊，运行 `/bin/bash bin/launch-antigravity.sh`（即带 `--remote-debugging-port=0` 启动 Antigravity）。
