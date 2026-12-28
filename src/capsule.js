@@ -363,9 +363,6 @@
 
   function buildQuotaPill(windows, stats) {
     const frag = [];
-    const dot = document.createElement('span');
-    dot.setAttribute('data-liftbar-dot', '');
-    frag.push(dot);
 
     if (windows.length) {
       for (const w of windows) {

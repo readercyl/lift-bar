@@ -14,10 +14,9 @@
   --lb-medium: var(--foreground, #0a0a0c);
   --lb-low: #c27803;
   --lb-critical: #cf222e;
-  --lb-accent: #315f8f;
-  --lb-dot: #9b8cf7;
+  --lb-accent: var(--foreground, #0a0a0c);
   --lb-ring-track: rgb(10 10 12 / 0.14);
-  --lb-ring-fill: #3f4a5a;
+  --lb-ring-fill: color-mix(in srgb, var(--foreground, #0a0a0c) 68%, transparent);
   box-sizing: border-box;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
   font-variant-numeric: tabular-nums;
@@ -30,9 +29,9 @@
     --lb-high: #3fb950;
     --lb-low: #d29922;
     --lb-critical: #f85149;
-    --lb-accent: #79b8ff;
+    --lb-accent: var(--foreground, #f4f4f5);
     --lb-ring-track: rgb(255 255 255 / 0.18);
-    --lb-ring-fill: #d0d7de;
+    --lb-ring-fill: color-mix(in srgb, var(--foreground, #f4f4f5) 75%, transparent);
   }
 }
 
@@ -45,9 +44,9 @@ html.dark [data-liftbar-turn-badge],
   --lb-high: #3fb950;
   --lb-low: #d29922;
   --lb-critical: #f85149;
-  --lb-accent: #79b8ff;
+  --lb-accent: var(--foreground, #f4f4f5);
   --lb-ring-track: rgb(255 255 255 / 0.18);
-  --lb-ring-fill: #d0d7de;
+  --lb-ring-fill: color-mix(in srgb, var(--foreground, #f4f4f5) 75%, transparent);
 }
 
 [data-liftbar-capsule-bar][hidden],
@@ -112,15 +111,6 @@ html.dark [data-liftbar-turn-badge],
   outline-offset: 2px;
 }
 
-[data-liftbar-dot] {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--lb-dot);
-  box-shadow: 0 0 0 2.5px rgb(155 140 247 / 0.22);
-  flex-shrink: 0;
-}
-
 [data-liftbar-metric] {
   display: inline-flex;
   align-items: center;
@@ -162,7 +152,7 @@ html.dark [data-liftbar-turn-badge],
 
 [data-liftbar-tps] {
   font-weight: 600;
-  color: var(--lb-accent);
+  color: var(--lb-fg);
 }
 
 [data-liftbar-db-icon] {
