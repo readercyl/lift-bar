@@ -40,4 +40,4 @@ npm run remove
 /bin/bash uninstall.sh
 ```
 
-> 说明：工具通过监听 `~/Library/Application Support/Antigravity/DevToolsActivePort` 自动挂载。如果完全退出 Cockpit 后冷启动 Antigravity 未出现胶囊，只需在启动 Antigravity 时加上 `--remote-debugging-port=0` 参数（例如 `open -a Antigravity --args --remote-debugging-port=0`）。
+> 说明：工具通过监听 `~/Library/Application Support/Antigravity/DevToolsActivePort` 自动挂载，并自动检测 `src/` 变动热更新。如果停用 Cockpit 后冷启动 Antigravity 未出现胶囊，运行 `/bin/bash bin/launch-antigravity.sh`（即带 `--remote-debugging-port=0` 启动 Antigravity）。

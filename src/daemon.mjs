@@ -2,36 +2,57 @@
 // Zero-dependency CDP watcher daemon for QC Quota Capsule.
 // Uses Node.js built-in fetch + WebSocket (Node >= 22).
 
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createMetrics } from './metrics.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const LAUNCHD_LABEL = 'com.qingcheng.qc-quota-capsule';
 const PORT_FILE = process.env.AGY_DEVTOOLS_PORT_FILE ||
   path.join(os.homedir(), 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
 const POLL_MS = 2500;
+const SOURCE_FILES = [
+  path.join(__dirname, 'styles.css'),
+  path.join(__dirname, 'capsule.js'),
+  path.join(__dirname, 'metrics.js'),
+];
 
 const args = new Set(process.argv.slice(2));
 const MODE_ONCE = args.has('--once');
 const MODE_REMOVE = args.has('--remove');
 const MODE_STATUS = args.has('--status');
 
-function loadBundle() {
-  const css = fs.readFileSync(path.join(__dirname, 'styles.css'), 'utf8');
-  const capsuleSrc = fs.readFileSync(path.join(__dirname, 'capsule.js'), 'utf8').trim();
-  const hash = crypto
-    .createHash('sha256')
-    .update(css)
-    .update(capsuleSrc)
-    .update(createMetrics.toString())
-    .digest('hex')
-    .slice(0, 12);
-  const version = `qc-cap-${hash}`;
-  const expression = `${capsuleSrc}(${JSON.stringify(version)}, ${JSON.stringify(css)}, ${createMetrics.toString()})`;
-  return { version, expression };
+let cachedBundle = null;
+let cachedMtimeKey = '';
+
+function getBundle() {
+  try {
+    const mtimeKey = SOURCE_FILES.map(f => `${fs.statSync(f).mtimeMs}:${fs.statSync(f).size}`).join('|');
+    if (cachedBundle && mtimeKey === cachedMtimeKey) return cachedBundle;
+    const css = fs.readFileSync(SOURCE_FILES[0], 'utf8');
+    const capsuleSrc = fs.readFileSync(SOURCE_FILES[1], 'utf8').trim();
+    const metricsRaw = fs.readFileSync(SOURCE_FILES[2], 'utf8');
+    const metricsFactoryExpr =
+      `(() => {\n${metricsRaw.replace(/^\s*export\s+function\s+createMetrics\b/m, 'function createMetrics')}\nreturn createMetrics;\n})()`;
+    const hash = crypto
+      .createHash('sha256')
+      .update(css)
+      .update(capsuleSrc)
+      .update(metricsRaw)
+      .digest('hex')
+      .slice(0, 12);
+    const version = `qc-cap-${hash}`;
+    const expression = `${capsuleSrc}(${JSON.stringify(version)}, ${JSON.stringify(css)}, ${metricsFactoryExpr})`;
+    cachedBundle = { version, expression };
+    cachedMtimeKey = mtimeKey;
+    return cachedBundle;
+  } catch (err) {
+    if (cachedBundle) return cachedBundle;
+    throw err;
+  }
 }
 
 function readPort() {
@@ -66,36 +87,52 @@ async function listPageTargets(port) {
 
 async function evalOnTarget(wsUrl, expression) {
   const ws = new WebSocket(wsUrl);
-  let seq = 1;
-  const openTimer = setTimeout(() => ws.close(), 4000);
+  let openTimer = 0;
+  let rpcTimer = 0;
   try {
     await new Promise((resolve, reject) => {
-      ws.addEventListener('open', resolve, { once: true });
-      ws.addEventListener('error', () => reject(new Error('ws_open_error')), { once: true });
-      ws.addEventListener('close', () => reject(new Error('ws_closed')), { once: true });
+      let settled = false;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(openTimer);
+        fn(val);
+      };
+      openTimer = setTimeout(() => {
+        try { ws.close(); } catch {}
+        done(reject, new Error('ws_open_timeout'));
+      }, 4000);
+      ws.addEventListener('open', () => done(resolve), { once: true });
+      ws.addEventListener('error', () => done(reject, new Error('ws_open_error')), { once: true });
+      ws.addEventListener('close', () => done(reject, new Error('ws_closed')), { once: true });
     });
-    clearTimeout(openTimer);
-    const id = seq++;
+    const id = 1;
     const result = await new Promise((resolve, reject) => {
-      const rpcTimer = setTimeout(() => reject(new Error('ws_timeout')), 5000);
+      let settled = false;
+      const done = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(rpcTimer);
+        ws.removeEventListener('message', onMsg);
+        fn(val);
+      };
+      rpcTimer = setTimeout(() => done(reject, new Error('ws_timeout')), 5000);
       const onMsg = ev => {
         try {
           const msg = JSON.parse(String(ev.data));
           if (msg.id !== id) return;
-          clearTimeout(rpcTimer);
-          ws.removeEventListener('message', onMsg);
-          if (msg.error) reject(new Error(msg.error.message || 'cdp_error'));
+          if (msg.error) done(reject, new Error(msg.error.message || 'cdp_error'));
           else if (msg.result?.exceptionDetails) {
-            reject(new Error(msg.result.exceptionDetails.text || 'js_exception'));
+            done(reject, new Error(msg.result.exceptionDetails.text || 'js_exception'));
           } else {
-            resolve(msg.result?.result?.value);
+            done(resolve, msg.result?.result?.value);
           }
         } catch (err) {
-          clearTimeout(rpcTimer);
-          reject(err);
+          done(reject, err);
         }
       };
       ws.addEventListener('message', onMsg);
+      ws.addEventListener('close', () => done(reject, new Error('ws_closed')), { once: true });
       ws.send(JSON.stringify({
         id,
         method: 'Runtime.evaluate',
@@ -105,14 +142,32 @@ async function evalOnTarget(wsUrl, expression) {
     return result;
   } finally {
     clearTimeout(openTimer);
+    clearTimeout(rpcTimer);
     try { ws.close(); } catch {}
   }
 }
 
+function readLaunchdStatus() {
+  if (process.platform !== 'darwin') return { supported: false };
+  try {
+    const uid = os.userInfo().uid;
+    const out = execFileSync('launchctl', ['print', `gui/${uid}/${LAUNCHD_LABEL}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const state = /\bstate = (\S+)/.exec(out)?.[1] ?? null;
+    const pid = Number(/\bpid = (\d+)/.exec(out)?.[1] ?? 0) || null;
+    return { label: LAUNCHD_LABEL, loaded: true, state, pid };
+  } catch {
+    return { label: LAUNCHD_LABEL, loaded: false, state: null, pid: null };
+  }
+}
+
 async function runStatus() {
+  const daemon = readLaunchdStatus();
   const port = readPort();
   if (!port) {
-    console.log(JSON.stringify({ port: null, targets: 0, mounted: false }));
+    console.log(JSON.stringify({ daemon, port: null, targets: [] }, null, 2));
     return;
   }
   const targets = await listPageTargets(port);
@@ -125,7 +180,7 @@ async function runStatus() {
       states.push({ id: t.id, title: t.title, error: err.message });
     }
   }
-  console.log(JSON.stringify({ port, targets: states }, null, 2));
+  console.log(JSON.stringify({ daemon, port, targets: states }, null, 2));
 }
 
 async function runRemove() {
@@ -142,7 +197,6 @@ async function runRemove() {
   }
 }
 
-const bundle = loadBundle();
 const targetVersions = new Map();
 let lastStateNote = '';
 
@@ -154,6 +208,7 @@ function noteOnce(msg) {
 }
 
 async function syncOnce() {
+  const bundle = getBundle();
   const port = readPort();
   if (!port) {
     targetVersions.clear();
@@ -208,9 +263,19 @@ if (MODE_STATUS) {
   const stop = () => { stopping = true; process.exit(0); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
-  console.log(`[${new Date().toISOString()}] qc-quota-capsule daemon started (${bundle.version})`);
+  process.on('uncaughtException', err => {
+    console.error(`[${new Date().toISOString()}] uncaughtException: ${err?.message || err}`);
+  });
+  process.on('unhandledRejection', err => {
+    console.error(`[${new Date().toISOString()}] unhandledRejection: ${err?.message || err}`);
+  });
+  console.log(`[${new Date().toISOString()}] qc-quota-capsule daemon started (${getBundle().version})`);
   while (!stopping) {
-    await syncOnce();
+    try {
+      await syncOnce();
+    } catch (err) {
+      noteOnce(`sync error: ${err?.message || err}`);
+    }
     await new Promise(r => setTimeout(r, POLL_MS));
   }
 }

@@ -177,6 +177,7 @@
       steps: [],
       numTotalSteps: -1,
       numTotalGm: -1,
+      runStatus: '',
       nextAt: 0,
       busy: false,
       stats: {
@@ -261,34 +262,53 @@
 
       const numSteps = Number(trajRes.numTotalSteps ?? trajRes.trajectory?.steps?.length ?? 0);
       const numGm = Number(trajRes.numTotalGeneratorMetadata ?? 0);
+      const runStatus = String(trajRes.status ?? '');
       const steps = Array.isArray(trajRes.trajectory?.steps) ? trajRes.trajectory.steps : session.steps;
+      const reverted =
+        (session.numTotalSteps >= 0 && numSteps < session.numTotalSteps) ||
+        (session.numTotalGm >= 0 && numGm < session.numTotalGm);
+      if (reverted) {
+        session.rawRows = [];
+        session.offset = 0;
+      }
+      const statusChanged = runStatus !== session.runStatus;
+      const stillRunning = runStatus !== '' && runStatus !== 'CASCADE_RUN_STATUS_IDLE';
       const stepsChanged = numSteps !== session.numTotalSteps || steps.length !== session.steps.length;
       const gmChanged = numGm !== session.numTotalGm || session.rawRows.length === 0;
 
       // Refresh metadata incrementally: always re-fetch the tail window (last 2 rows)
-      // in case the latest streaming row just finished and filled in streamingDuration/usage.
-      if (gmChanged || stepsChanged) {
-        const fetchOffset = Math.max(0, Math.min(session.offset, Math.max(0, session.rawRows.length - 2)));
-        const gmRes = await lsRequest('GetCascadeTrajectoryGeneratorMetadata', {
-          cascadeId: session.id,
-          generatorMetadataOffset: fetchOffset,
-          includeMessages: false,
-        }, token);
-        if (session !== active || token !== csrfToken || signal.aborted) return;
+      // while running, on status transitions (e.g. RUNNING -> IDLE), or after reverts.
+      if (reverted || gmChanged || stepsChanged || statusChanged || stillRunning) {
+        let fetchOffset = reverted
+          ? 0
+          : Math.max(0, Math.min(session.offset, Math.max(0, session.rawRows.length - 2)));
+        let rowsAcc = fetchOffset === 0 ? [] : session.rawRows.slice(0, fetchOffset);
+        for (let page = 0; page < 10; page += 1) {
+          const gmRes = await lsRequest('GetCascadeTrajectoryGeneratorMetadata', {
+            cascadeId: session.id,
+            generatorMetadataOffset: fetchOffset,
+            includeMessages: false,
+          }, token);
+          if (session !== active || token !== csrfToken || signal.aborted) return;
 
-        const batch = Array.isArray(gmRes.generatorMetadata) ? gmRes.generatorMetadata : [];
-        if (fetchOffset === 0) {
-          session.rawRows = batch;
-        } else if (batch.length) {
-          session.rawRows = session.rawRows.slice(0, fetchOffset).concat(batch);
-        } else if (fetchOffset > numGm) {
-          session.rawRows = [];
-          session.offset = 0;
+          const batch = Array.isArray(gmRes.generatorMetadata) ? gmRes.generatorMetadata : [];
+          if (!batch.length) {
+            if (fetchOffset > numGm) {
+              rowsAcc = [];
+              fetchOffset = 0;
+            }
+            break;
+          }
+          rowsAcc = rowsAcc.concat(batch);
+          fetchOffset += batch.length;
+          if (fetchOffset >= numGm) break;
         }
+        session.rawRows = rowsAcc;
         session.offset = session.rawRows.length;
         session.steps = steps;
         session.numTotalSteps = numSteps;
         session.numTotalGm = numGm;
+        session.runStatus = runStatus;
         session.stats = metrics.computeSessionStats(session.rawRows, quotaState.status, session.model, session.steps);
         session.turns = metrics.computeTurnUsages(session.steps, session.rawRows);
         scheduleRender();
@@ -336,14 +356,17 @@
       frag.push(wrap);
     }
 
+    const hasSessionData = Boolean(active && stats.total > 0);
     const sep = document.createElement('span');
     sep.setAttribute('data-qc-sep', '');
     sep.setAttribute('data-qc-opt', 'sep');
+    sep.hidden = !hasSessionData;
     frag.push(sep);
 
     const ring = document.createElement('span');
     ring.setAttribute('data-qc-ring', '');
     ring.setAttribute('data-qc-opt', 'ring');
+    ring.hidden = !hasSessionData;
     const ctxPct = stats.context?.max > 0
       ? Math.min(100, Math.max(0, (stats.context.used / stats.context.max) * 100))
       : 0;
@@ -356,8 +379,15 @@
     const tps = document.createElement('span');
     tps.setAttribute('data-qc-tps', '');
     tps.setAttribute('data-qc-opt', 'tps');
+    tps.hidden = !hasSessionData;
     tps.textContent = metrics.formatTps(stats.tps);
     frag.push(tps);
+
+    const ariaParts = windows.length
+      ? windows.map(w => `${w.period === '5h' ? '5小时额度' : w.period === 'weekly' ? '周额度' : '额度'} ${w.percent}%`)
+      : ['额度暂无数据'];
+    if (hasSessionData && stats.tps) ariaParts.push(`输出速度 ${metrics.formatTps(stats.tps)}`);
+    quotaPill.setAttribute('aria-label', ariaParts.join('，'));
 
     quotaPill.replaceChildren(...frag);
   }
@@ -371,6 +401,7 @@
     hitWrap.setAttribute('data-qc-token-hit', '');
     hitWrap.setAttribute('data-qc-opt', 'hit');
     hitWrap.textContent = `· 缓存命中 ${metrics.formatCacheHit(stats.cacheHit)}`;
+    tokenPill.setAttribute('aria-label', `Token 总用量 ${metrics.formatTokensCompact(stats.total)} tok，缓存命中 ${metrics.formatCacheHit(stats.cacheHit)}`);
     tokenPill.replaceChildren(iconWrap.firstChild, totalSpan, hitWrap);
   }
 
@@ -388,26 +419,29 @@
     const tpsEl = quotaPill.querySelector('[data-qc-opt="tps"]');
     const ringEl = quotaPill.querySelector('[data-qc-opt="ring"]');
     const sepEl = quotaPill.querySelector('[data-qc-opt="sep"]');
+    const hasSessionData = Boolean(active && active.stats?.total > 0);
     const hitPct = metrics.formatCacheHit(active?.stats?.cacheHit);
 
     // Reset all optional parts visible before measuring
-    tokenPill.hidden = false;
+    tokenPill.hidden = !hasSessionData;
     if (hitEl) {
-      hitEl.hidden = false;
+      hitEl.hidden = !hasSessionData;
       hitEl.textContent = `· 缓存命中 ${hitPct}`;
     }
-    if (tpsEl) tpsEl.hidden = false;
-    if (ringEl) ringEl.hidden = false;
-    if (sepEl) sepEl.hidden = false;
+    if (tpsEl) tpsEl.hidden = !hasSessionData;
+    if (ringEl) ringEl.hidden = !hasSessionData;
+    if (sepEl) sepEl.hidden = !hasSessionData;
     showTokenInQuotaPopover = false;
 
-    const steps = [
-      () => { if (hitEl) hitEl.textContent = `· 命中 ${hitPct}`; },
-      () => { if (hitEl) hitEl.hidden = true; },
-      () => { tokenPill.hidden = true; showTokenInQuotaPopover = true; },
-      () => { if (tpsEl) tpsEl.hidden = true; },
-      () => { if (ringEl) ringEl.hidden = true; if (sepEl) sepEl.hidden = true; },
-    ];
+    const steps = hasSessionData
+      ? [
+          () => { if (hitEl) hitEl.textContent = `· 命中 ${hitPct}`; },
+          () => { if (hitEl) hitEl.hidden = true; },
+          () => { tokenPill.hidden = true; showTokenInQuotaPopover = true; },
+          () => { if (tpsEl) tpsEl.hidden = true; },
+          () => { if (ringEl) ringEl.hidden = true; if (sepEl) sepEl.hidden = true; },
+        ]
+      : [];
 
     let fits = bar.getBoundingClientRect().width <= available;
     for (const shrink of steps) {
@@ -518,7 +552,9 @@
     head.setAttribute('data-qc-popover-section-head', '');
     const title = document.createElement('span');
     title.setAttribute('data-qc-popover-section-title', '');
-    title.innerHTML = `上下文已用 <strong>${pctText}</strong>`;
+    const pctStrong = document.createElement('strong');
+    pctStrong.textContent = pctText;
+    title.append(document.createTextNode('上下文已用 '), pctStrong);
     const meta = document.createElement('span');
     meta.setAttribute('data-qc-popover-section-meta', '');
     meta.textContent = `~${metrics.formatTokensCompact(ctx.used)} / ${metrics.formatTokensCompact(ctx.max)}`;
@@ -579,7 +615,12 @@
       statHead.setAttribute('data-qc-popover-section-head', '');
       const sTitle = document.createElement('span');
       sTitle.setAttribute('data-qc-popover-section-title', '');
-      sTitle.innerHTML = `${GAUGE_SVG}<strong>会话统计</strong>`;
+      const sIconWrap = document.createElement('span');
+      sIconWrap.style.display = 'inline-flex';
+      sIconWrap.innerHTML = GAUGE_SVG;
+      const sLabel = document.createElement('strong');
+      sLabel.textContent = '会话统计';
+      sTitle.append(sIconWrap.firstChild, sLabel);
       const sMeta = document.createElement('span');
       sMeta.setAttribute('data-qc-popover-section-meta', '');
       sMeta.textContent = `${stats.userTurns || active?.turns?.length || 0} 轮 ${stats.calls || 0} 步`;
@@ -589,7 +630,7 @@
         ['模型用时', metrics.formatSeconds(stats.modelTimeSec)],
         ['工具调用用时', metrics.formatSeconds(stats.toolTimeSec)],
       );
-      if (showTokenInQuotaPopover) {
+      if (showTokenInQuotaPopover && stats.total > 0) {
         rows.push(
           'divider',
           ['Token 总用量', `${metrics.formatTokensFull(stats.total)} tok`],
@@ -625,7 +666,8 @@
       popTotal.textContent = `${metrics.formatTokensFull(turn.total)} tok`;
       popClose.hidden = true;
       const rows = [];
-      if (turn.modelName) rows.push(['模型', turn.modelName]);
+      const displayModel = turn.modelName || active?.model || '';
+      if (displayModel) rows.push(['模型', displayModel]);
       rows.push(
         ['缓存命中', metrics.formatCacheHit(turn.cacheHit)],
         ['未缓存输入', `${metrics.formatTokensFull(turn.input)} tok`],
@@ -636,8 +678,16 @@
       appendRows(rows);
     }
 
-    popover.hidden = false;
     const rect = activePop.anchor.getBoundingClientRect();
+    if (activePop.kind === 'turn') {
+      const view = activePop.anchor.closest(VIEW_SELECTOR);
+      const bounds = view ? view.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      if (rect.bottom < bounds.top + 8 || rect.top > bounds.bottom - 8) {
+        closePopover(false);
+        return;
+      }
+    }
+    popover.hidden = false;
     const popRect = popover.getBoundingClientRect();
     const left = Math.max(12, Math.min((rect.left + rect.right - popRect.width) / 2, window.innerWidth - popRect.width - 12));
     popover.style.left = `${left}px`;
@@ -701,6 +751,7 @@
     }, { signal });
 
     el.addEventListener('click', ev => {
+      if (bar.hasAttribute('data-qc-dimmed') && bar.contains(el)) return;
       ev.stopPropagation();
       const spec = getSpec();
       if (activePop?.anchor === el && activePop.pinned) {
@@ -777,7 +828,7 @@
       tps: null,
     };
 
-    const qSig = JSON.stringify({ w: windows, c: stats.context, t: stats.tps });
+    const qSig = JSON.stringify({ has: Boolean(active && stats.total > 0), w: windows, c: stats.context, t: stats.tps });
     if (qSig !== lastQuotaSig) {
       buildQuotaPill(windows, stats);
       lastQuotaSig = qSig;

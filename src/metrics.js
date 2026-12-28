@@ -310,13 +310,13 @@ export function createMetrics() {
       lastRetry?.traceId ||
       `row:${fallbackIndex}`;
 
-    const modelName =
-      model.modelDisplayName ||
-      model.responseModel ||
-      model.chatStartMetadata?.model ||
-      usage.model ||
-      model.model ||
-      '';
+    const modelName = [
+      model.modelDisplayName,
+      model.responseModel,
+      model.chatStartMetadata?.model,
+      usage.model,
+      model.model,
+    ].find(v => typeof v === 'string' && v.trim() && !/^MODEL_PLACEHOLDER_/i.test(v.trim())) || '';
 
     return {
       key: String(dedupKey),
@@ -536,6 +536,11 @@ export function createMetrics() {
 
   function formatSeconds(sec) {
     if (!Number.isFinite(sec) || sec < 0) return '—';
+    if (sec >= 3600) {
+      const h = Math.floor(sec / 3600);
+      const m = Math.round((sec % 3600) / 60);
+      return `${h}时${m}分`;
+    }
     if (sec >= 60) {
       const m = Math.floor(sec / 60);
       const s = Math.round(sec % 60);

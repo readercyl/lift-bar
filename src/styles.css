@@ -185,8 +185,8 @@ html.dark [data-qc-turn-badge],
 [data-qc-capsule-popover] {
   position: fixed;
   z-index: 45;
-  min-width: 236px;
-  max-width: min(320px, calc(100vw - 24px));
+  min-width: 248px;
+  max-width: min(330px, calc(100vw - 24px));
   max-height: calc(100vh - 24px);
   overflow: auto;
   padding: 10px 12px;

@@ -208,4 +208,34 @@ test('Context breakdown buckets and session model/tool durations merge overlaps'
   assert.equal(stats.userTurns, 1);
   assert.equal(stats.modelTimeSec, 6);
   assert.equal(stats.toolTimeSec, 15);
+  assert.equal(m.formatSeconds(3665), '1时1分');
+});
+
+test('Placeholder model enum IDs fall back cleanly without leaking raw enums', () => {
+  const rows = [
+    {
+      executionId: 'u1',
+      chatModel: {
+        model: 'MODEL_PLACEHOLDER_M559',
+        usage: { responseId: 'p1', model: 'MODEL_PLACEHOLDER_M559', inputTokens: '10', outputTokens: '20' },
+      },
+    },
+  ];
+  const calls = m.dedupCalls(rows);
+  assert.equal(calls[0].modelName, '');
+});
+
+test('Handles empty, malformed, and errored rows without throwing', () => {
+  const stats = m.computeSessionStats(
+    [null, {}, { chatModel: { error: 'boom', usage: { inputTokens: '999', outputTokens: '999' } } }],
+    null,
+    'Gemini Helium (XHigh)',
+    [null, { type: 'CORTEX_STEP_TYPE_GENERIC', metadata: { startedAt: 'invalid', completedAt: '2026-12-28T10:00:00Z' } }],
+  );
+  assert.equal(stats.total, 0);
+  assert.equal(stats.calls, 0);
+  assert.equal(stats.toolTimeSec, null);
+  assert.equal(stats.avgTtftSec, null);
+  assert.equal(stats.tps, null);
+  assert.equal(stats.cacheHit, null);
 });
