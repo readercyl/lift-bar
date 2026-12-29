@@ -397,17 +397,14 @@
       frag.push(wrap);
     }
 
-    const hasSessionSlot = Boolean(active && (!active.loaded || stats.total > 0));
     const sep = document.createElement('span');
     sep.setAttribute('data-liftbar-sep', '');
     sep.setAttribute('data-liftbar-opt', 'sep');
-    sep.hidden = !hasSessionSlot;
     frag.push(sep);
 
     const ring = document.createElement('span');
     ring.setAttribute('data-liftbar-ring', '');
     ring.setAttribute('data-liftbar-opt', 'ring');
-    ring.hidden = !hasSessionSlot;
     const ctxPct = stats.context?.max > 0
       ? Math.min(100, Math.max(0, (stats.context.used / stats.context.max) * 100))
       : 0;
@@ -420,14 +417,13 @@
     const tps = document.createElement('span');
     tps.setAttribute('data-liftbar-tps', '');
     tps.setAttribute('data-liftbar-opt', 'tps');
-    tps.hidden = !hasSessionSlot;
     tps.textContent = metrics.formatTps(stats.tps);
     frag.push(tps);
 
     const ariaParts = windows.length
       ? windows.map(w => `${w.period === '5h' ? '5小时额度' : w.period === 'weekly' ? '周额度' : '额度'} ${w.percent}%`)
       : ['额度暂无数据'];
-    if (hasSessionSlot && stats.tps) ariaParts.push(`输出速度 ${metrics.formatTps(stats.tps)}`);
+    if (stats.tps) ariaParts.push(`输出速度 ${metrics.formatTps(stats.tps)}`);
     quotaPill.setAttribute('aria-label', ariaParts.join('，'));
 
     quotaPill.replaceChildren(...frag);
@@ -437,7 +433,10 @@
     const iconWrap = document.createElement('span');
     iconWrap.style.display = 'inline-flex';
     iconWrap.innerHTML = DB_SVG;
-    const totalText = stats.total > 0 ? `${metrics.formatTokensCompact(stats.total)} tok` : '— tok';
+    const isLoadingExisting = Boolean(active && !active.loaded);
+    const totalText = stats.total > 0
+      ? `${metrics.formatTokensCompact(stats.total)} tok`
+      : isLoadingExisting ? '— tok' : '0 tok';
     const hitText = metrics.formatCacheHit(stats.cacheHit);
     const hitPct = Number.isFinite(stats.cacheHit) ? stats.cacheHit * 100 : NaN;
     const totalSpan = makeSpan('data-liftbar-token-text', totalText);
@@ -471,25 +470,22 @@
     const tpsEl = quotaPill.querySelector('[data-liftbar-opt="tps"]');
     const ringEl = quotaPill.querySelector('[data-liftbar-opt="ring"]');
     const sepEl = quotaPill.querySelector('[data-liftbar-opt="sep"]');
-    const hasSessionSlot = Boolean(active && (!active.loaded || active.stats?.total > 0));
 
     // Reset all optional parts visible before measuring
-    tokenPill.hidden = !hasSessionSlot;
-    if (hitEl) hitEl.hidden = !hasSessionSlot;
-    if (hitSepEl) hitSepEl.hidden = !hasSessionSlot;
-    if (tpsEl) tpsEl.hidden = !hasSessionSlot;
-    if (ringEl) ringEl.hidden = !hasSessionSlot;
-    if (sepEl) sepEl.hidden = !hasSessionSlot;
+    tokenPill.hidden = false;
+    if (hitEl) hitEl.hidden = false;
+    if (hitSepEl) hitSepEl.hidden = false;
+    if (tpsEl) tpsEl.hidden = false;
+    if (ringEl) ringEl.hidden = false;
+    if (sepEl) sepEl.hidden = false;
     showTokenInQuotaPopover = false;
 
-    const steps = hasSessionSlot
-      ? [
-          () => { if (hitEl) hitEl.hidden = true; if (hitSepEl) hitSepEl.hidden = true; },
-          () => { tokenPill.hidden = true; showTokenInQuotaPopover = true; },
-          () => { if (tpsEl) tpsEl.hidden = true; },
-          () => { if (ringEl) ringEl.hidden = true; if (sepEl) sepEl.hidden = true; },
-        ]
-      : [];
+    const steps = [
+      () => { if (hitEl) hitEl.hidden = true; if (hitSepEl) hitSepEl.hidden = true; },
+      () => { tokenPill.hidden = true; showTokenInQuotaPopover = true; },
+      () => { if (tpsEl) tpsEl.hidden = true; },
+      () => { if (ringEl) ringEl.hidden = true; if (sepEl) sepEl.hidden = true; },
+    ];
 
     let fits = bar.getBoundingClientRect().width <= available;
     for (const shrink of steps) {
@@ -678,7 +674,7 @@
         ['模型用时', metrics.formatSeconds(stats.modelTimeSec)],
         ['工具调用用时', metrics.formatSeconds(stats.toolTimeSec)],
       );
-      if (showTokenInQuotaPopover && stats.total > 0) {
+      if (showTokenInQuotaPopover) {
         rows.push(
           'divider',
           ['Token 总用量', `${metrics.formatTokensFull(stats.total)} tok`],
@@ -879,13 +875,13 @@
       tps: null,
     };
 
-    const qSig = JSON.stringify({ has: Boolean(active && (!active.loaded || stats.total > 0)), w: windows, c: stats.context, t: stats.tps });
+    const qSig = JSON.stringify({ w: windows, c: stats.context, t: stats.tps });
     if (qSig !== lastQuotaSig) {
       buildQuotaPill(windows, stats);
       lastQuotaSig = qSig;
     }
 
-    const tSig = JSON.stringify({ tot: stats.total, hit: stats.cacheHit });
+    const tSig = JSON.stringify({ loading: Boolean(active && !active.loaded), tot: stats.total, hit: stats.cacheHit });
     if (tSig !== lastTokenSig) {
       buildTokenPill(stats);
       lastTokenSig = tSig;
