@@ -45,4 +45,4 @@ npm run remove
 
 > 说明：
 > - **自动升级**：通过 `git clone` 安装的用户，守护进程会在工作区干净且位于 `main` 分支时自动 `fetch` 并 `--ff-only` 拉取公开仓库更新（前端文件热更新秒生效；`daemon.mjs` 变更时自动交由 `launchd` 无感重启）。如需关闭自动升级，设置环境变量 `LIFTBAR_AUTO_UPDATE=0`；手动改动过本地文件或 ZIP 下载的副本会安全跳过，绝不覆盖本地修改。
-> - **启动器与冷启动**：`install.sh` 会同时在 `/Applications/Antigravity-LiftBar.app` 生成换好反重力原版图标的启动器（不修改原版 `Antigravity.app` 签名），把程序坞里的旧图标换成它即可每次自动带 `--remote-debugging-port=0` 启动（若遇反重力自动更新后无端口重启，再点启动器也会提示一键重启并启用）。不需要启动器可设 `LIFTBAR_SKIP_LAUNCHER=1`；也可随时直接运行 `/bin/bash bin/launch-antigravity.sh`。
+> - **单图标自动挂载**：程序坞只需保留原版 `Antigravity` 一个图标。守护进程检测到反重力刚冷启动（20 秒内）且未带 `--remote-debugging-port` 时，会自动优雅重开一次并补齐调试端口（绝不打断已运行超过 20 秒的会话；每分钟最多触发 2 次防死循环）。如需关闭此行为可设 `LIFTBAR_AUTO_RELAUNCH=0`，并改用 `/bin/bash bin/launch-antigravity.sh` 手动启动。

@@ -16,6 +16,8 @@ const PORT_FILE = process.env.AGY_DEVTOOLS_PORT_FILE ||
   path.join(os.homedir(), 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
 const POLL_MS = 2500;
 const AUTO_UPDATE_ENABLED = process.env.LIFTBAR_AUTO_UPDATE !== '0';
+const AUTO_RELAUNCH_ENABLED = process.env.LIFTBAR_AUTO_RELAUNCH !== '0';
+const FRESH_LAUNCH_MAX_SEC = 20;
 const UPDATE_CHECK_INTERVAL_MS = Math.max(
   60_000,
   Number(process.env.LIFTBAR_UPDATE_INTERVAL_MS || 6 * 60 * 60 * 1000),
@@ -225,9 +227,13 @@ async function runStatus() {
     intervalMinutes: Math.round(UPDATE_CHECK_INTERVAL_MS / 60_000),
     head: gitHead,
   };
+  const autoRelaunch = {
+    enabled: AUTO_RELAUNCH_ENABLED,
+    freshLaunchMaxSec: FRESH_LAUNCH_MAX_SEC,
+  };
   const port = readPort();
   if (!port) {
-    console.log(JSON.stringify({ daemon, autoUpdate, port: null, targets: [] }, null, 2));
+    console.log(JSON.stringify({ daemon, autoUpdate, autoRelaunch, port: null, targets: [] }, null, 2));
     return;
   }
   const targets = await listPageTargets(port);
@@ -240,7 +246,7 @@ async function runStatus() {
       states.push({ id: t.id, title: t.title, error: err.message });
     }
   }
-  console.log(JSON.stringify({ daemon, autoUpdate, port, targets: states }, null, 2));
+  console.log(JSON.stringify({ daemon, autoUpdate, autoRelaunch, port, targets: states }, null, 2));
 }
 
 async function runRemove() {
@@ -258,6 +264,9 @@ async function runRemove() {
 }
 
 const targetVersions = new Map();
+const attemptedRelaunchPids = new Set();
+let relaunchTimestamps = [];
+let relaunchBusy = false;
 let lastStateNote = '';
 
 function noteOnce(msg) {
@@ -267,18 +276,118 @@ function noteOnce(msg) {
   }
 }
 
+function parseEtimeSeconds(etime) {
+  const s = String(etime || '').trim();
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(s);
+  if (!m) return null;
+  const days = Number(m[1] || 0);
+  const hours = Number(m[2] || 0);
+  const mins = Number(m[3] || 0);
+  const secs = Number(m[4] || 0);
+  return days * 86400 + hours * 3600 + mins * 60 + secs;
+}
+
+function findMainAntigravityProc() {
+  if (process.platform !== 'darwin') return null;
+  try {
+    const out = execFileSync('ps', ['-axo', 'pid=,etime=,command='], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    for (const line of out.split('\n')) {
+      const m = /^\s*(\d+)\s+(\S+)\s+(.+)$/.exec(line);
+      if (!m) continue;
+      const [, pidStr, etime, cmd] = m;
+      if (!cmd.startsWith('/Applications/Antigravity.app/Contents/MacOS/Antigravity')) continue;
+      if (cmd.includes('Helper') || cmd.includes('--type=')) continue;
+      return {
+        pid: Number(pidStr),
+        ageSec: parseEtimeSeconds(etime),
+        hasCdp: cmd.includes('--remote-debugging-port'),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function maybeAutoRelaunchAntigravity() {
+  if (!AUTO_RELAUNCH_ENABLED || relaunchBusy || process.platform !== 'darwin') return false;
+  const proc = findMainAntigravityProc();
+  if (!proc || proc.hasCdp) return false;
+  if (attemptedRelaunchPids.has(proc.pid)) return false;
+  if (proc.ageSec === null || proc.ageSec > FRESH_LAUNCH_MAX_SEC) return false;
+
+  const now = Date.now();
+  relaunchTimestamps = relaunchTimestamps.filter(ts => now - ts < 60_000);
+  if (relaunchTimestamps.length >= 2) {
+    noteOnce('auto-relaunch rate-limited (2/min); skipping');
+    return false;
+  }
+
+  relaunchBusy = true;
+  attemptedRelaunchPids.add(proc.pid);
+  if (attemptedRelaunchPids.size > 50) {
+    attemptedRelaunchPids.delete(attemptedRelaunchPids.values().next().value);
+  }
+  relaunchTimestamps.push(now);
+
+  try {
+    console.log(`[${new Date().toISOString()}] fresh Antigravity pid=${proc.pid} (age=${proc.ageSec}s) missing CDP port; relaunching`);
+    try {
+      execFileSync('osascript', ['-e', 'tell application "Antigravity" to quit'], {
+        timeout: 4000,
+        stdio: 'ignore',
+      });
+    } catch {}
+
+    let exited = false;
+    for (let i = 0; i < 24; i += 1) {
+      await new Promise(r => setTimeout(r, 250));
+      const still = findMainAntigravityProc();
+      if (!still || still.pid !== proc.pid) {
+        exited = true;
+        break;
+      }
+    }
+    if (!exited) {
+      console.log(`[${new Date().toISOString()}] Antigravity pid=${proc.pid} did not exit within 6s; skipping relaunch`);
+      return false;
+    }
+    await new Promise(r => setTimeout(r, 300));
+    execFileSync('open', ['-a', 'Antigravity', '--args', '--remote-debugging-port=0'], {
+      timeout: 5000,
+      stdio: 'ignore',
+    });
+    return true;
+  } catch (err) {
+    console.error(`[${new Date().toISOString()}] auto-relaunch error: ${err?.message || err}`);
+    return false;
+  } finally {
+    relaunchBusy = false;
+  }
+}
+
 async function syncOnce() {
   const bundle = getBundle();
   const port = readPort();
   if (!port) {
     targetVersions.clear();
-    noteOnce(`waiting for DevToolsActivePort (${PORT_FILE})`);
+    const relaunched = await maybeAutoRelaunchAntigravity();
+    if (!relaunched) {
+      noteOnce(`waiting for DevToolsActivePort (${PORT_FILE})`);
+    }
     return false;
   }
   const targets = await listPageTargets(port);
   if (!targets.length) {
     targetVersions.clear();
-    noteOnce(`port ${port} active, no Antigravity page target yet`);
+    const relaunched = await maybeAutoRelaunchAntigravity();
+    if (!relaunched) {
+      noteOnce(`port ${port} active, no Antigravity page target yet`);
+    }
     return false;
   }
   const alive = new Set(targets.map(t => t.id));
