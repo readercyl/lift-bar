@@ -52,3 +52,7 @@ EOF
 launchctl bootout "gui/$(id -u)/${LABEL}" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 echo "已安装并启动 ${LABEL}（日志：${LOG_FILE}）"
+
+if [ "${LIFTBAR_SKIP_LAUNCHER:-0}" != "1" ] && [ -x "${SCRIPT_DIR}/bin/install-launcher.sh" ]; then
+  /bin/bash "${SCRIPT_DIR}/bin/install-launcher.sh"
+fi
